@@ -30,9 +30,11 @@ async function seed(directory, symbol, value) {
   await writeFile(join(folder, '20250102T000000Z.json'), JSON.stringify(snapshot));
 }
 
-test('dashboard: empty start, historical quotes, chart controls, navigation and small screens', { timeout: 30000 }, async (context) => {
+async function dashboard(context) {
   const directory = await mkdtemp(join(tmpdir(), 'mdh-dashboard-'));
-  const server = spawn('python3', ['-Bu', 'web.py', '--data', directory, '--port', '0'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const server = spawn('python3', ['-Bu', 'web.py', '--data', directory, '--port', '0'], {
+    stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, MDH_REVISION: '' }
+  });
   let browser;
   context.after(async () => {
     await browser?.close();
@@ -49,6 +51,11 @@ test('dashboard: empty start, historical quotes, chart controls, navigation and 
   browser = await chromium.launch({ channel: 'chrome', headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(4500);
+  return { page, url, directory };
+}
+
+test('dashboard: empty start, historical quotes, chart controls, navigation and small screens', { timeout: 30000 }, async (context) => {
+  const { page, url, directory } = await dashboard(context);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
@@ -95,6 +102,110 @@ test('dashboard: empty start, historical quotes, chart controls, navigation and 
     assert.ok(expand.x + expand.width <= toolbar.x + toolbar.width + 1, `${width}px controls clipped`);
   }
   assert.deepEqual(errors, []);
+});
+
+test('versions: local and offline checks do not claim current or offer privileged actions', { timeout: 15000 }, async (context) => {
+  const { page, url } = await dashboard(context);
+  const data = await (await fetch(`${url}/api/version`)).json();
+  assert.equal(data.current.version, '本地构建');
+  const latest = { version: 'sha-aaaaaaa', revision: 'a'.repeat(40) };
+  const queries = [];
+  await page.route('**/api/version?*', (route) => {
+    const check = new URL(route.request().url()).searchParams.get('check');
+    queries.push(check);
+    return route.fulfill({ json: check === 'force'
+      ? { ...data, status: 'unknown', warning: '暂时无法确认 GitHub 镜像发布状态' }
+      : { ...data, status: 'local', latest } });
+  });
+  await page.setViewportSize({ width: 320, height: 540 });
+  await page.goto(url);
+  const badge = page.locator('#version-toggle');
+  await badge.getByText('本地构建').waitFor();
+  assert.deepEqual(queries, []);
+  await badge.press('Enter');
+  await page.getByText('已发布 sha-aaaaaaa').waitFor();
+  await page.getByText('Docker 手动更新').click();
+  await page.getByText('MDH_IMAGE=ghcr.io/baoyuy/marketdatahub:sha-aaaaaaa').waitFor();
+  const rect = await page.locator('#version-panel').boundingBox();
+  assert.ok(rect.x >= 0 && rect.x + rect.width <= 320 && rect.y + rect.height <= 540);
+  await page.getByRole('button', { name: '检查更新' }).click();
+  await page.getByText('暂时无法确认 GitHub 镜像发布状态').waitFor();
+  assert.deepEqual(queries, ['1', 'force']);
+  assert.ok(await page.locator('#version-ok').isHidden());
+  assert.ok(await page.locator('#version-install').isHidden());
+  await page.keyboard.press('Escape');
+  assert.equal(await badge.getAttribute('aria-expanded'), 'false');
+  assert.ok(await badge.evaluate((node) => node === document.activeElement));
+});
+
+test('versions: confirm update, reconnect after restart and authorize rollback', { timeout: 25000 }, async (context) => {
+  const { page, url } = await dashboard(context);
+  const old = { version: 'v1.0.0', revision: 'a'.repeat(40) };
+  const latest = { version: 'sha-bbbbbbb', revision: 'b'.repeat(40), url: 'https://github.com/baoyuy/MarketDataHub/actions/runs/1' };
+  const data = { current: old, enabled: true, history: [], latest, status: 'available', operation: null };
+  const token = 'x'.repeat(43), posts = [];
+  let reconnect = false;
+  await page.route('**/api/version*', (route) => {
+    const request = route.request();
+    if (request.method() === 'POST') {
+      assert.equal(request.headers().origin, url);
+      posts.push([request.postDataJSON(), request.headers()['x-mdh-token']]);
+      if (posts.length === 1) return route.fulfill({ status: 403, json: { error: '更新口令无效。' } });
+      const id = request.postDataJSON().action;
+      data.operation = { id, state: 'running', message: '正在切换镜像' };
+      reconnect = id === 'update';
+      return route.fulfill({ status: 202, json: { operation: data.operation } });
+    }
+    if (reconnect) {
+      reconnect = false;
+      return route.abort();
+    }
+    if (data.operation?.state === 'running') {
+      if (data.operation.id === 'update') {
+        Object.assign(data, { current: latest, history: [old], status: 'current' });
+        Object.assign(data.operation, { state: 'success', message: '已完成更新' });
+      } else Object.assign(data.operation, { state: 'restored', message: '回退失败，已自动恢复' });
+    }
+    return route.fulfill({ json: data });
+  });
+  await page.goto(url);
+  const badge = page.locator('#version-toggle'), input = page.getByLabel('更新口令');
+  await badge.locator('.dot').waitFor();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await badge.click();
+  await page.getByText('发现新版本 sha-bbbbbbb').waitFor();
+  assert.equal(await page.getByRole('link', { name: '查看发布' }).getAttribute('href'), latest.url);
+  await page.getByText('立即更新').click();
+  await input.fill(token);
+  const rect = await page.locator('#version-submit').boundingBox();
+  assert.ok(rect.x >= 0 && rect.x + rect.width <= 320 && rect.y + rect.height <= 640);
+  await page.getByText('取消').click();
+  assert.equal(await input.inputValue(), '');
+  assert.deepEqual(posts, []);
+  for (const attempt of ['wrong', token]) {
+    await page.getByText('立即更新').click();
+    await input.fill(attempt);
+    await page.getByText('确认更新').click();
+    if (attempt !== token) await page.getByText(/更新口令无效/).waitFor();
+    assert.equal(await input.inputValue(), '');
+  }
+  await page.getByText('正在切换镜像').waitFor();
+  await page.getByText(/等待服务恢复连接/).waitFor();
+  await badge.getByText(latest.version).waitFor({ timeout: 10000 });
+  await badge.click();
+  await page.getByText('已是最新版本').waitFor();
+  assert.ok(await page.locator('#version-ok').isVisible());
+  await page.getByText('版本回退').click();
+  await page.getByText('回退到 v1.0.0', { exact: true }).click();
+  await input.fill(token);
+  await page.getByText('确认回退').click();
+  await page.getByText('回退失败，已自动恢复').waitFor();
+  assert.deepEqual(posts, [
+    [{ action: 'update', revision: latest.revision }, 'wrong'],
+    [{ action: 'update', revision: latest.revision }, token],
+    [{ action: 'rollback', revision: old.revision }, token]
+  ]);
+  assert.ok(!await page.evaluate((secret) => JSON.stringify([localStorage, sessionStorage]).includes(secret), token));
 });
 
 test('watchlist API: permanent add, validation and removal', { timeout: 15000 }, async (context) => {

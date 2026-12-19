@@ -35,7 +35,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --requirement requirements.txt
-COPY archive.py bridge.py collector.py container_health.py health.py storage.py verifier.py web.py ./
+COPY archive.py bridge.py collector.py container_health.py health.py releases.py storage.py verifier.py web.py ./
 COPY skills/nofx-futures-analysis/scripts ./skills/nofx-futures-analysis/scripts
 COPY web ./web
 COPY --from=charts /src/node_modules/lightweight-charts/LICENSE ./node_modules/lightweight-charts/
@@ -44,6 +44,10 @@ COPY --from=stream-builder /out/stream ./bin/stream
 RUN mkdir -p /app/data \
     && chown -R marketdatahub:marketdatahub /app/data \
     && chmod 0755 /app/bin/stream
+
+ARG MDH_REVISION=""
+ARG MDH_VERSION=""
+ENV MDH_REVISION=${MDH_REVISION} MDH_VERSION=${MDH_VERSION}
 
 USER marketdatahub
 EXPOSE 8080

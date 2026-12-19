@@ -1,0 +1,13 @@
+[Unit]
+Description=MarketDataHub Docker update controller (optional user service)
+
+[Service]
+WorkingDirectory=%h/market-data-hub
+ExecStart=/usr/bin/python3 -B %h/market-data-hub/updater.py serve
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

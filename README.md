@@ -21,6 +21,7 @@ docker compose ps
 - **行情总览**：点击合约名或搜索图标切换币种。在 5m、15m、1h、4h、日线间切换，可缩放、拖动、展开图表、查看十字线读数、均线和成交量。价格栏是最新报价，图表只使用已收盘 K 线。盘口支持买卖双边和单边视图。
 - **预测核验**：最近十条正式预测、三个周期的成绩和到期状态。规则估计与历史准确率分开显示，未核验的预测不计入准确率。没有正式预测时，首页展示各周期最近一根已收盘 K 线的涨跌幅。
 - **系统状态**：查看采集与核验心跳、失败任务、SQLite 文件大小、Parquet 归档量和各周期覆盖。可在页面永久新增或移除关注合约，保存后采集器会自动重连，无需重启容器。行情每 15 秒刷新，时间为北京时间。
+- **版本与更新**：点击左上角品牌下方的版本号，检查新镜像、查看对应的 GitHub 构建。启用[在线更新](#在线更新)后可确认升级或回退；未启用时显示手动 Docker 步骤。
 
 页面支持深浅主题及手机布局，图表使用 [TradingView Lightweight Charts™](https://www.tradingview.com/)，脚本随镜像提供，不依赖外部 CDN。Web 只写永久关注配置，不生成或修改预测和行情记录；未挂载数据库时仍可浏览本地历史快照。页面本身没有身份认证，默认只绑定宿主机回环地址；对外提供访问时必须通过带认证和 HTTPS 的反向代理，否则任何能访问页面的人都可以修改关注列表。
 
@@ -132,7 +133,7 @@ curl --fail http://127.0.0.1:8080/api/overview
 服务器只需对应版本的 `compose.yaml` 和自己的 `.env`。设置镜像完整地址，例如：
 
 ```sh
-MDH_IMAGE=ghcr.io/example/marketdatahub:latest
+MDH_IMAGE=ghcr.io/baoyuy/marketdatahub:latest
 ```
 
 首次部署和后续更新使用相同命令。生产环境优先指定 `v*` 标签或 `sha-<短提交号>`，`latest` 跟随默认分支。若镜像版本更改了编排，请同步更新 `compose.yaml`，保留 `.env`。
@@ -144,6 +145,39 @@ docker compose ps
 ```
 
 私有包需先在部署机用 `read:packages` 权限登录 `docker login ghcr.io`。回滚时把 `MDH_IMAGE` 改回上一次的固定版本，确认数据格式兼容后重复上述命令。镜像更新和回滚都不会清空数据卷。
+
+发布正式版本时，在同一次推送中提交 `main` 和对应的 `vX.Y.Z` Git 标签（例如 `git push --atomic origin main refs/tags/v1.0.0`）。这样默认分支构建的 `latest` 和 `sha-<短提交号>` 也会显示该版本号，标签构建仅发布版本镜像。未打标签的新提交仍显示短提交号。
+
+### 在线更新
+
+**首次启用需要手动部署一次带版本菜单的新镜像。** 之后使用左上角的「版本号 → 立即更新」，输入独立更新口令并确认。只检查版本不需要口令、GitHub 账号或部署机权限。不会定时自动安装。
+
+官方镜像显示 `vX.Y.Z` 标签或 `sha-<短提交号>`。检查通道是本仓库 `main` 分支最近成功发布的 [container 构建](https://github.com/baoyuy/MarketDataHub/actions/workflows/container.yml)，不是任意 Git 标签或未完成的提交。只允许升级到当前提交的后继版本。官方构建打开页面时会向 GitHub 公共 API 检查版本（只发送仓库和版本信息）；普通检查缓存 10 分钟，手动刷新和失败重试间隔至少 2 分钟。网络异常或版本关系不明时不提供升级。源码、本地镜像、PR 和派生仓库构建只提供手动步骤。
+
+**一次性设置**（可选，Linux 本机 Docker Engine、Compose v2.20+、Python 3.9+ 标准库）：
+
+1. 使用有 Docker 权限的部署用户，保持原项目名、部署目录和数据挂载，先备份数据。将同一可信版本的 `compose.yaml`、`updater.py`、`releases.py` 放在部署目录，保留自己的 `.env`，将 `MDH_IMAGE` 设为上述官方 GHCR 镜像。仅支持本仓库标准三服务配置。不要设置 `COMPOSE_FILE`、使用额外 `-f` 或与其他自动更新器并用；已有自定义覆盖文件时请沿用手动部署。
+2. 在部署目录执行以下命令。`init` 只执行一次，创建专用的 `compose.override.yaml` 和私有目录 `.mdh-updater/`，不会修改 `.env`。第一次更新前，镜像仍由 `.env` 指定。
+
+   ```sh
+   python3 -B updater.py init
+   docker compose pull --policy always
+   docker compose up -d --no-build --pull never --wait
+   python3 -B updater.py serve
+   ```
+
+3. 最后一条命令需常驻宿主机。使用 systemd 时可改用[用户服务模板](deploy/market-data-hub-update.service)，默认部署路径为 `~/market-data-hub`。将模板放在 `~/.config/systemd/user/`，按实际路径修改，执行 `systemctl --user daemon-reload` 和 `systemctl --user enable --now market-data-hub-update.service`。确认该用户在退出登录后仍能运行用户服务。不要同时启动两份更新器。
+4. 在部署机安全地查看 `.mdh-updater/token`，按管理员密码保管，勿提交、粘贴在 URL 或写入代理日志。通过 SSH 隧道访问 `http://127.0.0.1:8080`，或使用带登录认证的 HTTPS 反向代理。代理须保留原始 `Origin`、`Host`（含非默认端口，Nginx 可用 `proxy_set_header Host $http_host;`）及 `X-MDH-Token`。页面不保存口令。更新器不监听 TCP；只有 Web 挂载专用的只读 Unix 套接字目录，**不要给 Web 挂载 Docker socket**。部署目录和主机端脚本只能由可信管理员写入。
+
+**切换和回退**：主机独立核对口令及成功构建，拉取官方镜像，核对完整提交号并固定镜像摘要。拉取完成前原服务继续运行。之后 Compose 重建采集、核验、Web 并等候健康检查，页面自动重连。重建期间可能漏掉无法回补的实时事件。切换失败时尝试恢复原镜像；「版本回退」仅提供最近最多三个通过此更新器部署过的旧版本。**回退只切换镜像，不还原数据库或归档。** 涉及不兼容数据迁移、Compose 文件或主机更新器自身的升级请手动处理。
+
+**维护与故障处理**：
+
+- 成功切换后 `compose.override.yaml` 中的摘要优先于 `.env` 的 `MDH_IMAGE`。保留该文件和 `.mdh-updater/`，不要手改或提交。更新器离线时，请先恢复其进程；仅改 `.env` 不能覆盖受管版本。退出托管时先确认没有进行中或待恢复任务，停止更新器，将当前固定镜像写到 `.env`，把这两个受管项移到部署目录外安全备份，再按手动步骤重建服务。
+- 修改端口、UID/GID 等配置后，先停止更新器，检查 `docker compose config`，手动应用并确认三个服务正常，再用 `python3 -B updater.py approve-config` 确认新配置并重新启动更新器。更新器不会擅自覆盖已有改动。
+- 若切换时主机断电或自动恢复也失败，请在部署机检查 `docker compose ps`、`docker compose logs --tail=100` 和更新器日志。停止更新器，恢复原配置并确认原镜像仍在本机，再执行 `python3 -B updater.py recover`。确认健康后重新启动更新器。不要使用 `down -v`。
+
+实现依据与适用范围见[更新设计说明](docs/online-updates.md)。
 
 ## 测试与本地构建
 
@@ -160,4 +194,4 @@ docker compose config --quiet
 docker build -t marketdatahub:local .
 ```
 
-初次部署应等待采集器健康检查通过，再执行 `--draft`。私钥、SSH 配置、本机数据目录和测试样本均不进入镜像。原 `deploy/*.service` 仅为旧 systemd 部署迁移时参考，新部署统一使用 Docker Compose，避免两套采集服务同时写入同一个数据库。
+初次部署应等待采集器健康检查通过，再执行 `--draft`。私钥、SSH 配置、本机数据目录和测试样本均不进入镜像。原采集与核验 systemd 服务仅供迁移参考，新部署统一使用 Docker Compose，避免两套采集服务同时写入同一个数据库。可选的 `market-data-hub-update.service` 只管理更新，不运行采集器。

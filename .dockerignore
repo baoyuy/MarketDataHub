@@ -10,6 +10,7 @@
 !collector.py
 !container_health.py
 !health.py
+!releases.py
 !storage.py
 !requirements.txt
 !verifier.py

@@ -1,5 +1,7 @@
 /data/
 /server-ssh.config
+/.mdh-updater/
+/compose.override.yaml
 /bin/
 .env
 .env.*

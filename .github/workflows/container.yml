@@ -50,10 +50,18 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
-      - name: Resolve image name
+        with:
+          fetch-depth: 0
+      - name: Resolve image name and exact release tag
         id: image
         shell: bash
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          elif version=$(git describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null); then
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          fi
       - uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64
@@ -68,16 +76,20 @@ jobs:
         id: meta
         with:
           images: ${{ steps.image.outputs.name }}
+          flavor: latest=false
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=tag
-            type=sha,prefix=sha-
+            type=sha,prefix=sha-,enable=${{ github.ref_type != 'tag' }}
       - uses: docker/build-push-action@v6
         with:
           context: .
           target: runtime
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
+          build-args: |
+            MDH_REVISION=${{ github.repository == 'baoyuy/MarketDataHub' && github.event_name != 'pull_request' && github.sha || '' }}
+            MDH_VERSION=${{ steps.image.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha

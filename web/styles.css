@@ -56,7 +56,9 @@ i svg { width: 18px; height: 18px; display: block }
 .topbar { background: var(--panel); border-bottom: 1px solid var(--line); margin-bottom: 22px }
 .bar-content, .brand, nav, nav a, .actions, .badge, .link, .instrument, .ticker, .toolbar, .chart-options, .switch, .panel-heading, h1, h2, .asset, .midpoint, .reading, .field, footer { display: flex; align-items: center }
 .bar-content { gap: clamp(26px, 5vw, 84px); height: 68px }
-.brand { gap: 10px; font-size: 21px; letter-spacing: -.85px; font-weight: 710 }
+.brand-stack { --indent: 44px; position: relative; padding-left: var(--indent) }
+.brand { font-size: 21px; line-height: 1.2; letter-spacing: -.85px; font-weight: 710 }
+.brand img { position: absolute; left: 0; top: 50%; transform: translateY(-50%) }
 .brand b { font-weight: inherit; color: var(--accent) }
 nav { height: 100%; gap: clamp(20px, 2.6vw, 44px) }
 nav a { height: 100%; gap: 8px; color: var(--secondary); font-weight: 500; position: relative }
@@ -71,6 +73,40 @@ nav a.issue::before { content: ""; position: absolute; right: -8px; top: calc(50
 .badge, .count, .tag { font-size: 12px; line-height: 1.5; font-weight: 500; color: var(--secondary); padding: 3px 8px; background: var(--elevated); border-radius: 6px; white-space: nowrap }
 .badge { border-radius: 20px; gap: 7px; padding: 5px 11px; font-weight: 550; color: var(--amber); background: color-mix(in srgb, currentColor 9%, transparent) }
 .dot { background: currentColor; width: 6px; height: 6px; border-radius: 50%; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 12%, transparent) }
+#version-toggle { display: flex; margin-top: 3px; padding: 2px 6px; font-size: 11px; gap: 4px }
+#version-toggle:hover, #version-toggle[aria-expanded=true] { color: var(--accent); background: var(--tint) }
+#version-toggle i svg { width: 12px; height: 12px }
+#version-badge { max-width: 104px; overflow: hidden; text-overflow: ellipsis }
+#version-toggle .dot { color: var(--amber); margin-inline: 3px }
+#version-panel {
+  position: absolute; top: calc(100% + 9px); left: var(--indent); z-index: 10; width: min(282px, 100vw - 24px);
+  max-height: calc(100dvh - 82px); overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
+  box-shadow: 0 10px 32px #0002, 0 2px 6px #0001; font-size: 13px; padding-bottom: 8px;
+}
+#version-panel .panel-heading { padding: 0 12px 0 18px; min-height: 48px; border-bottom: 1px solid var(--rule) }
+#version-panel i svg { width: 15px; height: 15px }
+.version-summary { text-align: center; padding: 18px 16px 12px }
+.version-summary > div { display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 3px; font-size: 22px; line-height: 1.3 }
+#version-ok { display: grid; place-items: center; height: 21px; width: 21px; flex: none; border-radius: 50%; color: var(--accent); background: var(--tint) }
+#version-result { margin: 2px 15px 10px; padding: 9px 11px; font-size: 12px; border-radius: 7px; background: var(--elevated) }
+#version-options, #version-confirm { padding-inline: 16px }
+#version-panel .primary-button { color: var(--bg); min-height: 36px; flex: 1 }
+#version-install { width: 100%; margin: 2px 0 6px }
+#version-release { justify-content: center; padding: 10px 0 15px; gap: 6px }
+#version-panel details { border-top: 1px solid var(--rule); color: var(--secondary); font-size: 12px }
+#version-panel summary { display: flex; gap: 6px; align-items: center; padding: 11px 2px; cursor: pointer }
+#version-panel summary::-webkit-details-marker { display: none }
+#version-panel summary i:last-child { margin-left: auto }
+#version-panel details[open] summary i:last-child { transform: rotate(180deg) }
+#version-panel summary:hover, #version-list button:hover { color: var(--accent) }
+#version-list button { background: var(--elevated); justify-content: space-between; padding: 8px 10px; margin-bottom: 6px; width: 100% }
+#version-panel details p, #version-confirm p { color: var(--muted); font-size: 12px; margin-bottom: 10px }
+#version-manual a { color: var(--accent) }
+#version-panel code { display: block; padding: 9px; border-radius: 6px; background: var(--elevated); user-select: all; margin-bottom: 10px; font-size: 11px }
+#version-confirm { display: grid; gap: 9px; margin-bottom: 8px }
+#version-confirm :is(p, .field) { margin: 0 }
+#version-confirm div { display: flex; gap: 10px }
+#version-cancel { flex: 1; background: var(--elevated) }
 .up { color: var(--up) }
 .down { color: var(--down) }
 .neutral { color: var(--amber) }
@@ -223,7 +259,7 @@ dialog::backdrop { background: #05090eb0; backdrop-filter: blur(4px) }
 footer { font-size: 12px; color: var(--muted); justify-content: space-between; gap: 12px; padding: 22px 0 30px; flex-wrap: wrap }
 footer a:hover { text-decoration: underline }
 @keyframes spin { to { transform: rotate(360deg) } }
-@media (prefers-reduced-motion: no-preference) { #refresh:disabled i { animation: spin 1s linear infinite } }
+@media (prefers-reduced-motion: no-preference) { #refresh:disabled i, #version-check:disabled i { animation: spin 1s linear infinite } }
 @media (max-width: 1250px) {
   :root { --pad: 16px; --gap: 14px }
   .container { width: calc(100% - 40px) }
@@ -279,7 +315,8 @@ footer a:hover { text-decoration: underline }
   .bar-content { height: auto; flex-wrap: wrap; gap: 0; padding-top: 10px }
   nav { width: 100%; order: 1; height: 48px; justify-content: space-around; gap: 0; font-size: 13px }
   nav a i { display: flex }
-  .brand { gap: 6px; font-size: 18px }
+  .brand-stack { --indent: 34px }
+  .brand { font-size: 18px }
   .brand img { width: 28px; height: 28px }
   .topbar { margin-bottom: 12px }
   .instrument { width: 100%; justify-content: space-between }
@@ -310,6 +347,7 @@ footer a:hover { text-decoration: underline }
 }
 @media (max-width: 540px) {
   :root { --pad: 13px }
+  #version-panel { left: 0 }
   h1, h2 { font-size: 15px }
   .indicator i { display: none }
   .actions .icon-button { border: 0; width: 28px }

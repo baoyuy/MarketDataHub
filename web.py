@@ -6,6 +6,7 @@ import math
 import mimetypes
 import os
 import re
+import socket
 import sqlite3
 import time
 from http import HTTPStatus
@@ -13,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import releases
 from storage import (MAX_WATCH, WIDTH, add_watch, archive_status, configured_watchlist,
                      database, remove_watch, watchlist)
 from scorecard import accuracy, counts, plan_stats, read_ledger, settled
@@ -24,7 +26,34 @@ DEFAULT_STATIC = ROOT/'web'
 SYMBOL = re.compile(r'[A-Z0-9]{1,32}USDT')
 FRAMES = (*WIDTH, 'spot_1m', 'spot_5m')
 CHARTS = ROOT/'node_modules/lightweight-charts'
-STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'mark.svg'}
+STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates.js', 'mark.svg'}
+UPDATE_SOCKET = '/run/mdh-updater/control.sock'
+
+
+def updater_request(**request):
+    """The optional host service owns all Docker privileges and authenticates commands."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(2)
+        connection.connect(UPDATE_SOCKET)
+        connection.sendall(json.dumps(request).encode()+b'\n')
+        with connection.makefile('rb') as stream:
+            response = json.loads(stream.readline(8192))
+    return response['code'], response['body']
+
+
+def version_info(check=None):
+    current = releases.current()
+    result = dict(current=current, enabled=False, history=[], operation=None)
+    if check in ('1', 'force'):
+        result.update(releases.check(current['revision'], force=check == 'force'))
+    if current['revision']:
+        try:
+            code, info = updater_request(action='status')
+            if code == 200:
+                result.update(enabled=info['enabled'], history=info['history'], operation=info['operation'])
+        except (OSError, ValueError, TypeError, KeyError):
+            pass  # No socket is the normal, read-only deployment.
+    return result
 
 
 def now_ms():
@@ -382,6 +411,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             if request.path == '/healthz':
                 return self.send_json({'status': 'ok', 'time': now_ms()})
+            if request.path == '/api/version':
+                return self.send_json(version_info(parse_qs(request.query).get('check', [None])[0]))
             if request.path == '/api/overview':
                 coverage_requested = parse_qs(request.query).get('coverage') == ['1']
                 return self.send_json(overview(self.data_dir, include_coverage=coverage_requested))
@@ -418,6 +449,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = urlparse(self.path)
+        if request.path == '/api/version':
+            return self.request_update()
         if request.path != '/api/watchlist':
             return self.send_error_json(HTTPStatus.NOT_FOUND, 'API endpoint not found')
         if not self.mutation_allowed():
@@ -435,6 +468,36 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_error_json(HTTPStatus.BAD_REQUEST, str(error) or 'invalid request')
         except (OSError, sqlite3.Error):
             self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, 'watchlist update failed')
+
+    def request_update(self):
+        try:
+            origin = urlparse(self.headers.get('Origin', ''))
+            local = origin.scheme == 'http' and origin.hostname in ('localhost', '127.0.0.1', '::1')
+            if (not origin.netloc or origin.netloc != self.headers.get('Host')
+                    or (origin.scheme != 'https' and not local)
+                    or self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin'):
+                return self.send_error_json(HTTPStatus.FORBIDDEN, '请通过同源 HTTPS 或本机地址操作。')
+            length = int(self.headers.get('Content-Length', '0'))
+            if self.headers.get_content_type() != 'application/json' or not 0 < length <= 512:
+                raise ValueError
+            payload = json.loads(self.rfile.read(length))
+            if (not isinstance(payload, dict) or set(payload) != {'action', 'revision'}
+                    or payload['action'] not in ('update', 'rollback')
+                    or not isinstance(payload['revision'], str) or not releases.REVISION.fullmatch(payload['revision'])):
+                raise ValueError
+        except (ValueError, TypeError, RecursionError):
+            return self.send_error_json(HTTPStatus.BAD_REQUEST, '更新请求格式不正确。')
+        token = self.headers.get('X-MDH-Token', '')
+        if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+            return self.send_error_json(HTTPStatus.FORBIDDEN, '更新口令无效。')
+        revision = releases.current()['revision']
+        if revision:
+            try:
+                code, result = updater_request(**payload, current=revision, token=token)
+                return self.send_json(result, code)
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+        self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '更新器不可用，请检查部署机和任务状态。')
 
     def do_DELETE(self):
         request = urlparse(self.path)
