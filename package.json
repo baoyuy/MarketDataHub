@@ -1,0 +1,13 @@
+{
+  "name": "market-data-hub",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/dashboard.test.mjs"
+  },
+  "dependencies": {
+    "lightweight-charts": "5.4.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

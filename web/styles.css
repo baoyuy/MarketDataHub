@@ -1,0 +1,364 @@
+:root {
+  color-scheme: dark;
+  --bg: #090c11;
+  --panel: #10141b;
+  --elevated: #191f29;
+  --line: #232a34;
+  --rule: #1d242e;
+  --text: #edf1f7;
+  --secondary: #adb7c7;
+  --muted: #8995a8;
+  --accent: #32dcaf;
+  --tint: #12332e;
+  --up: #24cea0;
+  --down: #fa6579;
+  --amber: #f6bd65;
+  --violet: #b39afa;
+  --blue: #70baff;
+  --gap: 18px;
+  --pad: 22px;
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+:root.light {
+  color-scheme: light;
+  --bg: #f2f5f8;
+  --panel: #fff;
+  --elevated: #eff3f8;
+  --line: #dbe2eb;
+  --rule: #e9eef4;
+  --text: #151d2c;
+  --secondary: #485369;
+  --muted: #627185;
+  --accent: #00846b;
+  --tint: #def7f0;
+  --up: #009875;
+  --down: #df4259;
+  --amber: #a96102;
+  --violet: #8555d2;
+  --blue: #2176b9;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body, h1, h2, p, dl, dd { margin: 0 }
+body { background: var(--bg); color: var(--text); min-width: 320px }
+a { text-decoration: none; color: inherit }
+button, input { border: 0; background: none; padding: 0; color: inherit; font: inherit; font-variant-numeric: inherit }
+button { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; border-radius: 7px; gap: 6px }
+button, nav a { transition: color .16s, background-color .16s }
+button:disabled { cursor: wait }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+i { display: inline-flex; flex: none; font-style: normal }
+i svg { width: 18px; height: 18px; display: block }
+.container { width: min(100% - clamp(40px, 5.6vw, 100px), 1680px); margin: auto }
+.panel, dialog { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; min-width: 0; color: var(--text) }
+.topbar { background: var(--panel); border-bottom: 1px solid var(--line); margin-bottom: 22px }
+.bar-content, .brand, nav, nav a, .actions, .badge, .link, .instrument, .ticker, .toolbar, .chart-options, .switch, .panel-heading, h1, h2, .asset, .midpoint, .reading, .field, footer { display: flex; align-items: center }
+.bar-content { gap: clamp(26px, 5vw, 84px); height: 68px }
+.brand { gap: 10px; font-size: 21px; letter-spacing: -.85px; font-weight: 710 }
+.brand b { font-weight: inherit; color: var(--accent) }
+nav { height: 100%; gap: clamp(20px, 2.6vw, 44px) }
+nav a { height: 100%; gap: 8px; color: var(--secondary); font-weight: 500; position: relative }
+nav a[aria-current], nav a:hover, .link:hover, .indicator[aria-pressed=true], h2 i, h1 i { color: var(--accent) }
+nav a[aria-current]::after { content: ""; position: absolute; bottom: -1px; height: 3px; left: 0; right: 0; background: var(--accent); border-radius: 3px 3px 0 0 }
+nav a.issue::before { content: ""; position: absolute; right: -8px; top: calc(50% - 11px); width: 5px; height: 5px; background: var(--amber); border-radius: 50% }
+.actions { margin-left: auto; gap: 8px }
+.actions time { margin: 0 8px 0 3px; color: var(--secondary); font-size: 13px }
+.icon-button { width: 34px; height: 34px; color: var(--secondary); flex: none }
+.actions .icon-button { border: 1px solid var(--line); border-radius: 9px }
+.icon-button:hover, .switch button:hover, #matches button:hover, .indicator:hover { background: var(--elevated); color: var(--text) }
+.badge, .count, .tag { font-size: 12px; line-height: 1.5; font-weight: 500; color: var(--secondary); padding: 3px 8px; background: var(--elevated); border-radius: 6px; white-space: nowrap }
+.badge { border-radius: 20px; gap: 7px; padding: 5px 11px; font-weight: 550; color: var(--amber); background: color-mix(in srgb, currentColor 9%, transparent) }
+.dot { background: currentColor; width: 6px; height: 6px; border-radius: 50%; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 12%, transparent) }
+.up { color: var(--up) }
+.down { color: var(--down) }
+.neutral { color: var(--amber) }
+.muted, .note, .placeholder { color: var(--muted); font-size: 13px }
+.ticker { padding: 22px clamp(18px, 2vw, 32px); gap: clamp(18px, 2.8vw, 52px); margin-bottom: var(--gap) }
+.instrument { gap: clamp(22px, 2vw, 42px); flex: none }
+#choose { text-align: left; gap: 11px }
+#choose i { color: var(--muted); margin-left: -4px }
+#choose:hover i { color: var(--text) }
+.pair-title, .price-block { display: grid; gap: 3px }
+.pair-title strong { font-size: 20px; font-weight: 650; letter-spacing: -.45px; overflow-wrap: anywhere; max-width: 13em }
+.pair-sub { font-size: 12px; color: var(--muted) }
+.pair-sub span { padding: 0 3px }
+.price-block { gap: 1px }
+#price { font-size: clamp(25px, 2.1vw, 34px); font-weight: 650; line-height: 1.19; letter-spacing: -.7px }
+#change { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 5px }
+#change i svg { width: 15px; height: 15px }
+#change small { margin-left: 2px; font-size: 12px; color: var(--muted); font-weight: 400 }
+.quotes { flex: 1; display: flex; justify-content: space-between; gap: 12px; padding-left: clamp(18px, 2.8vw, 52px); border-left: 1px solid var(--line) }
+dt, .meta { color: var(--muted); font-size: 12px; white-space: nowrap }
+dt small { font-size: 11px }
+dd { margin-top: 6px; font-weight: 550; font-size: 15px; overflow-wrap: anywhere }
+.coin { height: 28px; width: 28px; display: inline-grid; place-items: center; background: var(--coin, #6764bb); color: white; border-radius: 50%; font-weight: 700; font-size: 13px; flex: none }
+.coin svg { width: 100%; height: 100% }
+#coin { display: flex }
+#coin .coin { height: 44px; width: 44px; font-size: 21px }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr) clamp(350px, 28.6vw, 460px); gap: var(--gap); align-items: start }
+.primary, aside { display: grid; gap: var(--gap); min-width: 0; grid-template-columns: 100% }
+.panel-heading, .toolbar { justify-content: space-between; padding: 0 var(--pad); min-height: 58px; gap: 12px }
+h1, h2 { font-size: 16px; line-height: 1.4; font-weight: 610; gap: 9px }
+h1 i svg, h2 i svg { width: 20px; height: 20px }
+.toolbar { justify-content: flex-start; border-bottom: 1px solid var(--rule); min-height: 62px; gap: 20px }
+.toolbar h2 { border-right: 1px solid var(--line); padding-right: 20px }
+.switch { gap: 3px }
+.switch button, .indicator { min-width: 37px; height: 30px; font-weight: 550; padding: 0 9px; font-size: 13px; color: var(--secondary) }
+.switch button[aria-pressed=true] { background: var(--tint); color: var(--accent) }
+.chart-options { gap: 13px; margin-left: auto }
+.types { border-inline: 1px solid var(--line); padding: 0 13px }
+.types button { min-width: 30px; padding: 0 6px }
+.indicator { padding: 0 3px }
+.chart-options .icon-button, .panel-heading .icon-button { width: 28px; height: 30px }
+.plot { position: relative; height: clamp(375px, 48vh, 610px); margin: 0 10px 9px 12px }
+#chart { position: absolute; inset: 0; touch-action: pan-y }
+.legend, #volume { pointer-events: none; position: absolute; z-index: 3; left: 10px; color: var(--muted); font-size: 12px; font-weight: 450 }
+.legend { top: 13px; display: grid; gap: 5px }
+#ohlc, #ma-values { display: flex; flex-wrap: wrap; gap: 13px }
+#ohlc b { font-weight: 500; margin-left: 4px }
+#ma-values span:first-child { color: var(--amber) }
+#ma-values span:nth-child(2) { color: var(--violet) }
+#ma-values span:nth-child(3) { color: var(--blue) }
+#volume { bottom: calc(17% + 25px) }
+.placeholder { min-height: 110px; display: grid; place-content: center; text-align: center; padding: 20px; gap: 6px }
+#chart-note { position: absolute; inset: 0; background: var(--panel); z-index: 4 }
+.chart-panel.expanded { position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column; border-radius: 0 }
+.expanded .plot { flex: 1 }
+body:has(.expanded), body:has(dialog[open]) { overflow: hidden }
+.watch-columns, .watch-row, .book-columns, .level { display: grid; gap: 8px; align-items: center; text-align: right; padding: 0 var(--pad) }
+.watch-columns, .watch-row { grid-template-columns: minmax(92px, 1.18fr) .77fr minmax(72px, 1fr) minmax(67px, .9fr) }
+.watch-columns, .book-columns { color: var(--muted); font-size: 12px; padding-bottom: 10px }
+.watch-columns span:first-child, .book-columns span:first-child, .level span:first-child { text-align: left }
+.watch-columns span:nth-child(2) { text-align: center }
+#symbols { max-height: 204px; overflow-y: auto; scrollbar-width: thin; padding-bottom: 8px }
+.watch-row { width: 100%; min-height: 49px; font-size: 13px; font-weight: 530; border-radius: 0; justify-items: end }
+.watch-row:hover { background: var(--elevated) }
+.watch-row[aria-pressed=true] { background: color-mix(in srgb, var(--accent) 6%, transparent); box-shadow: inset 3px 0 0 var(--accent) }
+.asset { gap: 6px; justify-self: start; font-size: 13px; font-weight: 590; text-align: left; max-width: 100%; min-width: 0 }
+.watchlist { container-type: inline-size }
+@container (width < 410px) { .watch-row .asset small { display: none } }
+@container (width < 370px) {
+  .watch-row, .watch-columns { grid-template-columns: minmax(70px, 1fr) .7fr minmax(70px, 1fr) minmax(74px, 1fr); gap: 6px }
+  .watch-row { font-size: 12px }
+}
+.asset > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.asset small { font-weight: 400; font-size: 11px; color: var(--muted) }
+.watch-row .coin { height: 25px; width: 25px }
+.spark { width: 100%; max-width: 95px; height: 30px; justify-self: center }
+.delta { padding: 4px 6px; border-radius: 5px; font-size: 12px; min-width: 61px; text-align: center; font-weight: 600; background: color-mix(in srgb, currentColor 10%, transparent) }
+.book-modes button { min-width: 27px; padding: 3px; height: 27px; color: var(--muted) }
+.book-modes button[aria-pressed=true] { background: var(--elevated); color: var(--text) }
+.book-modes [data-side=both] .asks, .book-modes [data-side=asks] .depth { fill: var(--down) }
+.book-modes [data-side=both] .bids, .book-modes [data-side=bids] .depth { fill: var(--up) }
+.book-columns, .level { grid-template-columns: 1fr 1fr 1fr; padding-bottom: 0 }
+.book-columns { margin-bottom: 10px }
+.level { position: relative; min-height: 26px; font-size: 13px; color: var(--secondary) }
+.level span { z-index: 1 }
+.level::before { content: ""; position: absolute; inset: 1px 0 1px auto; width: var(--size); background: var(--side); opacity: .115 }
+.level span:first-child { color: var(--side); font-weight: 520 }
+.midpoint { justify-content: space-between; padding: 7px var(--pad); margin: 6px 0; border-block: 1px solid var(--rule); font-size: 19px; font-weight: 620 }
+.balance { padding: 14px var(--pad) 17px; display: flex; gap: 9px; align-items: center; font-size: 12px }
+.balance .track { flex: 1 }
+.track { display: flex; overflow: hidden; height: 6px; border-radius: 3px; gap: 3px }
+.track span { background: currentColor }
+.link { font-size: 13px; gap: 4px; color: var(--secondary) }
+.link i svg { width: 15px; height: 15px }
+.forecast-grid { display: grid; grid-template-columns: 1fr 1.25fr 1.15fr; padding: 7px 0 22px }
+.forecast-grid > div { padding: 0 var(--pad); min-width: 0 }
+.forecast-grid > div + div { border-left: 1px solid var(--line) }
+.reading { margin: 9px 0; font-size: 22px; gap: 10px; font-weight: 630; flex-wrap: wrap; line-height: 1.2 }
+.reading small { font-size: 13px; font-weight: 450; color: var(--secondary) }
+.reading i svg { width: 22px; height: 22px }
+.distribution, .breakdown { display: flex; justify-content: space-between; gap: 4px 10px; font-size: 12px; flex-wrap: wrap }
+.distribution { margin: 16px 0 13px }
+.breakdown { color: var(--secondary) }
+.forecast-panel .note { border-top: 1px solid var(--rule); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px }
+.performance { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 0 12px 14px }
+.performance button { display: grid; justify-items: start; grid-template-columns: 1fr auto; padding: 8px 12px; gap: 10px 4px }
+.performance button:hover { background: var(--elevated) }
+.performance .spark { grid-column: 1/-1; width: 100%; max-width: none; height: 40px }
+.performance .meta { font-weight: 550; font-size: 13px }
+.performance strong { font-size: 14px }
+.note { padding: 13px var(--pad); font-size: 12px }
+.scores, .health { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); margin-bottom: var(--gap) }
+.scores { padding: 0 var(--pad) }
+.health .panel, .scores > div { padding: var(--pad) }
+.scores > div { background: var(--bg); border-radius: 10px }
+.health p { overflow-wrap: anywhere }
+.health .muted { line-height: 1.8 }
+.system-grid { display: grid; grid-template-columns: 1.35fr .85fr; gap: var(--gap); margin-bottom: var(--gap) }
+.watch-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 0 var(--pad) 14px }
+.watch-form .field { margin: 0 }
+.primary-button, .danger-button { padding: 0 15px; min-height: 40px; font-size: 13px; font-weight: 600 }
+.primary-button { background: var(--accent); color: white }
+.primary-button:hover { filter: brightness(1.08) }
+.danger-button { min-height: 30px; color: var(--down); background: color-mix(in srgb, var(--down) 9%, transparent) }
+.danger-button:hover { background: color-mix(in srgb, var(--down) 16%, transparent) }
+.watch-config { border-top: 1px solid var(--rule); max-height: 260px; overflow-y: auto }
+.watch-config-row { display: grid; grid-template-columns: minmax(125px, 1fr) minmax(150px, 1.4fr) auto; align-items: center; gap: 12px; padding: 10px var(--pad); border-bottom: 1px solid var(--rule) }
+.watch-config-row:last-child { border-bottom: 0 }
+.archive-stats { display: grid; grid-template-columns: repeat(2, 1fr); padding: 0 var(--pad) 18px; gap: 18px }
+.archive-stats dd { font-size: 19px }
+.archive-card .note { border-top: 1px solid var(--rule) }
+.table-wrap { overflow-x: auto }
+table { width: 100%; text-align: right; border-spacing: 0; white-space: nowrap; font-size: 13px }
+th, td { padding: 15px var(--pad); border-block-start: 1px solid var(--rule); font-weight: 500 }
+th { color: var(--muted); font-size: 12px; background: color-mix(in srgb, var(--bg) 38%, var(--panel)) }
+td:first-child, th:first-child { text-align: left }
+tbody tr:hover { background: var(--elevated) }
+dialog { width: min(430px, 94vw); padding: 0 0 12px; box-shadow: 0 20px 100px #0005 }
+dialog::backdrop { background: #05090eb0; backdrop-filter: blur(4px) }
+.field { margin: 0 var(--pad) 12px; border-radius: 8px; border: 1px solid var(--line); padding: 0 12px; gap: 10px; color: var(--muted) }
+.field:focus-within { border-color: var(--accent) }
+.field input { height: 44px; width: 100%; outline: 0; color: var(--text); font-size: 16px }
+#matches { overflow-y: auto; max-height: 52vh }
+#matches button { justify-content: space-between; width: 100%; padding: 12px var(--pad); border-radius: 0 }
+.empty-state { padding: 12vh var(--pad); display: grid; justify-items: center; gap: 14px; text-align: center; color: var(--secondary) }
+.empty-state h1 { color: var(--text); font-size: 20px }
+.empty-state > i svg { width: 45px; height: 45px; color: var(--accent) }
+.empty-state a { color: var(--accent); margin-top: 10px }
+#error { padding: 12px var(--pad); color: var(--amber); background: color-mix(in srgb, var(--amber) 8%, transparent); margin-bottom: var(--gap); border-radius: 8px }
+footer { font-size: 12px; color: var(--muted); justify-content: space-between; gap: 12px; padding: 22px 0 30px; flex-wrap: wrap }
+footer a:hover { text-decoration: underline }
+@keyframes spin { to { transform: rotate(360deg) } }
+@media (prefers-reduced-motion: no-preference) { #refresh:disabled i { animation: spin 1s linear infinite } }
+@media (max-width: 1250px) {
+  :root { --pad: 16px; --gap: 14px }
+  .container { width: calc(100% - 40px) }
+  .ticker, .instrument { gap: 20px }
+  .quotes { padding-left: 20px }
+  .toolbar { gap: 10px }
+  .toolbar h2 { padding-right: 11px }
+  .chart-options { gap: 8px }
+  .types { padding: 0 8px }
+  #frames button { padding: 0 7px; min-width: 34px }
+  .forecast-grid { grid-template-columns: 1fr 1.22fr 1fr }
+  .distribution { gap: 6px }
+}
+@media (max-width: 1110px) {
+  .bar-content { gap: 30px }
+  .actions time { display: none }
+  nav { gap: 18px }
+  .ticker { padding: 16px var(--pad) }
+  .instrument { gap: 14px }
+  .quotes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 16px }
+  dd { margin-top: 2px; font-size: 14px }
+  .toolbar h2 { display: none }
+  .forecast-grid { grid-template-columns: 1fr 1.15fr; row-gap: 18px }
+  .forecast-grid > div:last-child { grid-column: 1/-1; border: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 12px }
+  .forecast-grid > div:last-child .reading { font-size: 17px; margin: 0 }
+  .forecast-grid > div:last-child .breakdown { flex: 1; justify-content: flex-end }
+  .legend, #volume { font-size: 11px; left: 4px }
+  #ohlc, #ma-values { gap: 8px }
+}
+@media (max-width: 940px) {
+  .workspace { grid-template-columns: minmax(0, 1fr) }
+  aside { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start }
+  #symbols { max-height: 350px }
+  .toolbar h2 { display: flex }
+  .forecast-grid { grid-template-columns: 1fr 1.2fr 1.05fr }
+  .forecast-grid > div:last-child { grid-column: auto; display: block; border-left: 1px solid var(--line) }
+  .forecast-grid > div:last-child .reading { margin: 9px 0; font-size: 22px }
+  .forecast-grid > div:last-child .breakdown { justify-content: space-between }
+  nav a i { display: none }
+  .topbar { margin-bottom: 16px }
+  .brand { font-size: 19px }
+  .bar-content { gap: 22px }
+  .quotes { gap: 10px }
+  .actions { gap: 6px }
+  .ticker { flex-wrap: wrap; gap: 15px }
+  .instrument { gap: 20px }
+  .plot { height: 410px }
+  .system-grid { grid-template-columns: 1fr }
+}
+@media (max-width: 780px) {
+  :root { --pad: 14px; --gap: 12px }
+  .container { width: calc(100% - 24px) }
+  .bar-content { height: auto; flex-wrap: wrap; gap: 0; padding-top: 10px }
+  nav { width: 100%; order: 1; height: 48px; justify-content: space-around; gap: 0; font-size: 13px }
+  nav a i { display: flex }
+  .brand { gap: 6px; font-size: 18px }
+  .brand img { width: 28px; height: 28px }
+  .topbar { margin-bottom: 12px }
+  .instrument { width: 100%; justify-content: space-between }
+  .price-block { justify-items: end }
+  .quotes { border: 0; padding: 0; gap: 12px 4px; grid-template-columns: 1.12fr 1fr .94fr }
+  .quotes > div:nth-child(3n) { text-align: right }
+  .quotes > div:nth-child(3n+2) { text-align: center }
+  .toolbar { min-height: 52px }
+  .toolbar h2 { display: none }
+  .plot { height: 370px; margin: 0 5px 5px 7px }
+  .health, .scores, aside { grid-template-columns: 1fr }
+  .watch-columns, .watch-row { grid-template-columns: 1.12fr .8fr 1fr .97fr }
+  .panel { border-radius: 12px }
+  .panel-heading { min-height: 51px }
+  #symbols { max-height: 250px }
+  .level { min-height: 29px }
+  .note { gap: 6px; flex-wrap: wrap }
+  .forecast-grid { grid-template-columns: .9fr 1.1fr; row-gap: 18px }
+  .forecast-grid > div:last-child { grid-column: 1/-1; border: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 10px }
+  .forecast-grid > div:last-child .reading { font-size: 17px; margin: 0 }
+  .forecast-grid > div:last-child .breakdown { justify-content: flex-end }
+  .scores { gap: 8px }
+  .performance { padding: 0 6px 8px }
+  .performance button { grid-template-columns: 1fr; gap: 4px; padding: 4px 2px; justify-items: center }
+  .performance strong { font-size: 12px }
+  .performance .spark { height: 25px }
+  footer { font-size: 11px; gap: 8px }
+}
+@media (max-width: 540px) {
+  :root { --pad: 13px }
+  h1, h2 { font-size: 15px }
+  .indicator i { display: none }
+  .actions .icon-button { border: 0; width: 28px }
+  .badge { font-size: 11px; padding: 4px 9px }
+  .pair-title strong { font-size: 18px }
+  #coin .coin { width: 35px; height: 35px }
+  #choose { gap: 7px }
+  .instrument { gap: 4px }
+  .pair-sub, #change, dt { font-size: 11px }
+  dt small { font-size: 10px }
+  #price { font-size: 23px }
+  dd { font-size: 13px }
+  .toolbar, .switch, .chart-options { gap: 2px }
+  .toolbar { padding: 0 8px }
+  #frames button, .indicator { min-width: 29px; padding: 0 5px; height: 34px; font-size: 12px }
+  .types { padding: 0 3px; margin: 0 2px }
+  .types button { padding: 0 3px; min-width: 26px; height: 34px }
+  .plot { display: flex; flex-direction: column; height: 380px }
+  #chart { position: relative; flex: 1; order: 1; min-height: 0 }
+  .legend { position: static; padding: 10px 4px 3px; gap: 4px }
+  #ohlc, #ma-values { gap: 4px 8px; font-size: 10px }
+  #ohlc b { margin-left: 2px }
+  #ohlc time { flex: 0 0 100%; font-size: 11px }
+  .forecast-grid { display: flex; flex-direction: column; gap: 16px; padding: 0 var(--pad) 18px }
+  .forecast-grid > div, .forecast-grid > div + div { border: 0; padding: 0 }
+  .forecast-grid > div:first-child { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+  .forecast-grid > div:first-child .reading { margin: 0; font-size: 18px }
+  .forecast-grid > div:first-child .meta:last-child { margin-left: auto }
+  .distribution { margin: 6px 0 }
+  .forecast-grid > div:last-child .breakdown { flex: 1 0 auto }
+  .watch-columns, .watch-row { grid-template-columns: 1fr .72fr 1fr .88fr; gap: 4px }
+  .asset { gap: 5px; font-size: 13px }
+  .watch-row .asset small { display: none }
+  .watch-row { font-size: 12px }
+  .delta { min-width: 54px; font-size: 11px; padding: 4px 3px }
+  .watch-form { grid-template-columns: 1fr }
+  .watch-config-row { grid-template-columns: 1fr auto }
+  .watch-config-row .muted { grid-column: 1/-1; grid-row: 2 }
+}
+@media (max-width: 374px) {
+  .container { width: calc(100% - 14px) }
+  .brand { font-size: 16px }
+  dt small { display: none }
+  .toolbar { padding: 0 4px }
+  #frames button, .indicator { min-width: 26px; padding: 0 3px }
+  .types { margin: 0; padding: 0 }
+  #price { font-size: 20px }
+  .pair-title strong { font-size: 16px }
+  .asset .coin { display: none }
+  nav a { gap: 4px }
+  .forecast-grid > div:last-child .breakdown { justify-content: space-between }
+}

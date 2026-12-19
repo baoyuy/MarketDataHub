@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>行情总览 · MarketDataHub</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/charts.js" defer></script>
+  <script src="/icons.js" defer></script>
+  <script src="/chart.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container bar-content">
+      <a href="#market" class="brand"><img src="/mark.svg" width="34" height="34" alt=""><span>MarketData<b>Hub</b></span></a>
+      <nav aria-label="主导航">
+        <a href="#market" aria-current="page"><i data-icon="grid"></i>行情总览</a>
+        <a href="#forecasts"><i data-icon="target"></i>预测核验</a>
+        <a href="#system"><i data-icon="pulse"></i>系统状态</a>
+      </nav>
+      <div class="actions">
+        <a id="status" href="#system" class="badge"><span class="dot"></span><span id="mode">连接中</span></a>
+        <time id="updated" title="北京时间"></time>
+        <button id="refresh" class="icon-button" aria-label="刷新行情" title="刷新行情"><i data-icon="refresh"></i></button>
+        <button id="theme" class="icon-button" aria-label="切换主题" title="切换主题"><i data-icon="sun"></i></button>
+      </div>
+    </div>
+  </header>
+  <main class="container">
+    <p id="error" role="alert" hidden></p>
+    <section id="empty" class="panel empty-state" aria-live="polite">
+      <i data-icon="pulse"></i><h1 id="empty-title">正在读取行情</h1><p id="empty-note">正在检查本地行情和预测台账</p>
+      <a class="link" href="#system">查看系统状态 <i data-icon="arrow"></i></a>
+    </section>
+    <section class="panel ticker" id="ticker" aria-label="合约行情" hidden>
+      <div class="instrument">
+        <button id="choose" aria-haspopup="dialog" aria-label="选择合约">
+          <span id="coin"></span>
+          <span class="pair-title"><strong id="pair"></strong><span class="pair-sub">币安 <span>·</span> USDT 永续</span></span>
+          <i data-icon="chevron"></i>
+        </button>
+        <div class="price-block"><strong id="price">—</strong><span id="change">—</span></div>
+      </div>
+      <dl class="quotes">
+        <div><dt>标记价格</dt><dd id="mark">—</dd></div>
+        <div><dt>24h 最高</dt><dd id="high">—</dd></div>
+        <div><dt>24h 最低</dt><dd id="low">—</dd></div>
+        <div><dt>24h 成交额 <small>USDT</small></dt><dd id="turnover">—</dd></div>
+        <div><dt>资金费率</dt><dd id="funding">—</dd></div>
+        <div><dt>持仓量 <small id="oi-unit"></small></dt><dd id="oi">—</dd></div>
+      </dl>
+    </section>
+    <section id="market" class="workspace" aria-label="行情总览" hidden>
+      <div class="primary">
+        <article class="panel chart-panel" id="chart-panel">
+          <div class="toolbar">
+            <h2><i data-icon="trend"></i>价格走势</h2>
+            <div id="frames" class="switch" role="group" aria-label="K 线周期">
+              <button data-frame="5m" aria-pressed="false">5m</button>
+              <button data-frame="15m" aria-pressed="true">15m</button>
+              <button data-frame="1h" aria-pressed="false">1h</button>
+              <button data-frame="4h" aria-pressed="false">4h</button>
+              <button data-frame="1d" aria-pressed="false">1D</button>
+            </div>
+            <div class="chart-options">
+              <button class="indicator" id="averages" aria-label="切换移动平均线" aria-pressed="true" title="移动平均线"><i data-icon="wave"></i>MA</button>
+              <div class="switch types" id="chart-types" role="group" aria-label="图表类型">
+                <button data-chart="candle" aria-label="K 线图" aria-pressed="true" title="K 线图"><i data-icon="candle"></i></button>
+                <button data-chart="area" aria-label="面积图" aria-pressed="false" title="面积图"><i data-icon="area"></i></button>
+              </div>
+              <button class="icon-button" id="expand" aria-label="展开图表" title="展开图表" aria-pressed="false"><i data-icon="expand"></i></button>
+            </div>
+          </div>
+          <div class="plot">
+            <div id="chart" role="img" aria-label="已收盘价格和成交量"></div>
+            <div class="legend" id="legend" hidden>
+              <div id="ohlc"></div><div id="ma-values"></div>
+            </div>
+            <div id="volume" hidden></div>
+            <div id="chart-note" class="placeholder">正在读取 K 线…</div>
+          </div>
+        </article>
+        <article class="panel forecast-panel">
+          <div class="panel-heading">
+            <h2 id="summary-title"><i data-icon="target"></i>预测概览</h2>
+            <a class="link" href="#forecasts">预测记录 <i data-icon="arrow"></i></a>
+          </div>
+          <div id="forecast-summary"></div>
+        </article>
+      </div>
+      <aside>
+        <section class="panel watchlist">
+          <div class="panel-heading">
+            <h2><i data-icon="star"></i>关注合约 <span class="count" id="count"></span></h2>
+            <button id="search" class="icon-button" title="搜索合约" aria-label="搜索合约"><i data-icon="search"></i></button>
+          </div>
+          <div class="watch-columns"><span>合约</span><span>近 3h</span><span>最新价</span><span>24h 涨跌</span></div>
+          <div id="symbols" aria-label="关注合约列表"></div>
+        </section>
+        <section class="panel orderbook">
+          <div class="panel-heading">
+            <h2><i data-icon="book"></i>订单簿</h2>
+            <div class="switch book-modes" id="book-modes" role="group" aria-label="盘口显示">
+              <button data-side="both" title="买卖盘" aria-label="买卖盘" aria-pressed="true"><i data-icon="levels"></i></button>
+              <button data-side="bids" title="只看买盘" aria-label="只看买盘" aria-pressed="false"><i data-icon="levels"></i></button>
+              <button data-side="asks" title="只看卖盘" aria-label="只看卖盘" aria-pressed="false"><i data-icon="levels"></i></button>
+            </div>
+          </div>
+          <div class="book-columns"><span>价格 (USDT)</span><span id="quantity-unit">数量</span><span>累计</span></div>
+          <div id="book"></div>
+        </section>
+      </aside>
+    </section>
+    <section id="forecasts" hidden>
+      <article class="panel">
+        <div class="panel-heading"><h1><i data-icon="target"></i>预测核验</h1><span class="muted">最近 10 次正式预测</span></div>
+        <div id="scores" class="scores"></div>
+        <div class="table-wrap"><table><thead><tr><th>发布时间</th><th>基准价</th><th>1h 主方向</th><th>规则估计</th><th>1h 验证区间</th><th>15m</th><th>1h</th><th>4h</th></tr></thead><tbody id="records"></tbody></table></div>
+        <p class="note" id="scores-note"></p>
+      </article>
+    </section>
+    <section id="system" hidden>
+      <div class="health" id="health"></div>
+      <div class="system-grid">
+        <article class="panel watch-admin">
+          <div class="panel-heading"><h1><i data-icon="star"></i>永久关注合约</h1><span class="muted" id="watch-limit"></span></div>
+          <form id="watch-form" class="watch-form">
+            <label class="field"><i data-icon="search"></i><input id="watch-symbol" name="symbol" type="text" inputmode="latin" placeholder="输入合约，如 BTCUSDT" aria-label="新增永久关注合约" autocomplete="off" maxlength="32"></label>
+            <button class="primary-button" type="submit">永久关注</button>
+          </form>
+          <div id="watch-config" class="watch-config"></div>
+          <p class="note">保存后采集器会自动重连并开始采集，无需重启容器。</p>
+        </article>
+        <article class="panel archive-card">
+          <div class="panel-heading"><h1><i data-icon="database"></i>每日研究归档</h1><span class="tag">Parquet · ZSTD</span></div>
+          <dl class="archive-stats">
+            <div><dt>已归档事件</dt><dd id="archive-rows">—</dd></div>
+            <div><dt>归档分片</dt><dd id="archive-parts">—</dd></div>
+            <div><dt>归档大小</dt><dd id="archive-size">—</dd></div>
+            <div><dt>待写队列</dt><dd id="archive-pending">—</dd></div>
+          </dl>
+          <p class="note" id="archive-note">按 UTC 日期、市场和事件类型分区。</p>
+        </article>
+      </div>
+      <article class="panel">
+        <div class="panel-heading"><h1><i data-icon="database"></i>数据覆盖</h1><span class="muted">已收盘 K 线数量</span></div>
+        <div class="table-wrap"><table><thead><tr><th>合约</th><th>报价时间</th><th>1m</th><th>5m</th><th>15m</th><th>1h</th><th>4h</th><th>1D</th><th>现货 1m</th><th>现货 5m</th></tr></thead><tbody id="coverage"></tbody></table></div>
+        <p class="note" id="coverage-note"></p>
+      </article>
+    </section>
+  </main>
+  <dialog id="picker" aria-labelledby="picker-title">
+    <div class="panel-heading"><h2 id="picker-title">选择合约</h2><button id="close" class="icon-button" aria-label="关闭"><i data-icon="close"></i></button></div>
+    <label class="field"><i data-icon="search"></i><input id="query" type="search" placeholder="搜索合约，如 BTC" aria-label="合约名称" autocomplete="off"></label>
+    <div id="matches"></div>
+  </dialog>
+  <footer class="container">
+    <span id="data-note">币安 USDT 永续 · 北京时间 UTC+8</span>
+    <span><a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts™</a> © 2025 TradingView, Inc. · <a href="/licenses.txt">许可</a></span>
+  </footer>
+</body>
+</html>

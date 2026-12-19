@@ -1,0 +1,501 @@
+"""MarketDataHub dashboard, read APIs, and permanent watchlist management."""
+
+import argparse
+import json
+import math
+import mimetypes
+import os
+import re
+import sqlite3
+import time
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from storage import (MAX_WATCH, WIDTH, add_watch, archive_status, configured_watchlist,
+                     database, remove_watch, watchlist)
+from scorecard import accuracy, counts, plan_stats, read_ledger, settled
+
+
+ROOT = Path(__file__).resolve().parent
+DEFAULT_DATA = ROOT/'data'
+DEFAULT_STATIC = ROOT/'web'
+SYMBOL = re.compile(r'[A-Z0-9]{1,32}USDT')
+FRAMES = (*WIDTH, 'spot_1m', 'spot_5m')
+CHARTS = ROOT/'node_modules/lightweight-charts'
+STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'mark.svg'}
+
+
+def now_ms():
+    return time.time_ns()//1_000_000
+
+
+def read_json(path, default=None):
+    try:
+        return json.loads(path.read_bytes())
+    except (OSError, ValueError, TypeError):
+        return default
+
+
+def newest(folder, pattern):
+    return max(folder.glob(pattern), default=None)
+
+
+def open_database(data):
+    path = data/'market.sqlite3'
+    if not path.is_file():
+        return None
+    connection = sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True, timeout=2)
+    connection.execute('pragma query_only=ON')
+    connection.execute('pragma busy_timeout=2000')
+    connection.execute('BEGIN')
+    return connection
+
+
+def update_watch(data, symbol, remove=False, now=None):
+    path = Path(data)/'market.sqlite3'
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    db = database(path)
+    try:
+        if not remove:
+            row = db.execute("SELECT payload FROM latest WHERE symbol='' AND name='perpetuals'").fetchone()
+            available = json.loads(row[0]) if row else None
+            if available is not None and symbol not in available:
+                raise ValueError('该合约不是正在交易的 USDT 永续合约')
+        with db:
+            changed = remove_watch(db, symbol) if remove else add_watch(db, symbol, now)
+        return dict(changed=changed, symbols=configured_watchlist(db), limit=MAX_WATCH)
+    finally:
+        db.close()
+
+
+def latest_row(db, symbol, name):
+    if db is None:
+        return None, None
+    row = db.execute('SELECT updated,payload FROM latest WHERE symbol=? AND name=?',
+                     (symbol, name)).fetchone()
+    if row is None:
+        return None, None
+    try:
+        return row[0], json.loads(row[1])
+    except (ValueError, TypeError):
+        return row[0], None
+
+
+def age_seconds(timestamp, now):
+    return None if not timestamp else round(max(0, now-timestamp)/1000, 1)
+
+
+def service_status(payload, timestamp, now, ttl):
+    age = age_seconds(timestamp, now)
+    if not isinstance(payload, dict) or age is None:
+        return {'status': 'unavailable', 'ageSec': None}
+    state = 'degraded' if payload.get('failed') or payload.get('restBackoff') else 'healthy'
+    if not -5000 <= now-timestamp <= ttl*1000:
+        state = 'stale'
+    return {**payload, 'status': state, 'ageSec': age}
+
+
+def scorecard(folder, now):
+    summary = read_json(folder/'summary.json')
+    if isinstance(summary, dict):
+        warning = '有核验记录异常，请检查服务。' if summary.get('recordErrors') else summary.get('warning')
+        return dict(primary=summary.get('stats', {}), auxiliary=summary.get('auxiliary', {}),
+                    plans=summary.get('plans', {}), warning=warning, source='summary')
+    try:
+        rows, trials = read_ledger(folder, now)
+        auxiliary = {key: counts([row for row in rows[key] if row['status'] == 'VERIFIED'])
+                     for key in ('15m', '4h')}
+        return dict(primary=accuracy(rows['1h']), auxiliary=auxiliary, plans=plan_stats(trials), source='ledger')
+    except (ValueError, TypeError, OSError, KeyError, AttributeError):
+        return dict(primary={}, auxiliary={}, plans={}, warning='台账记录异常，累计成绩暂不可用。', source=None)
+
+
+def accuracy_brief(stats):
+    all_rows = stats.get('all', {}) if isinstance(stats, dict) else {}
+    return {
+        'issued': stats.get('issued', 0) if isinstance(stats, dict) else 0,
+        'pending': stats.get('pending', 0) if isinstance(stats, dict) else 0,
+        'unverified': stats.get('unverified', 0) if isinstance(stats, dict) else 0,
+        'total': all_rows.get('total', 0),
+        'correct': all_rows.get('correct', 0),
+        'wrong': all_rows.get('wrong', 0),
+        'accuracyPct': all_rows.get('accuracyPct'),
+    }
+
+
+def prediction_result(folder, prediction, now):
+    stamp = f"{prediction['snapshotMs']:015d}"
+    results = {}
+    for unit in ('15m', '1h', '4h'):
+        if prediction['horizons'].get(unit, {}).get('dueMs', now+1) > now:
+            continue
+        try:
+            result = settled(folder/'reports'/f'{stamp}.{unit}.json', prediction, unit, None, None)
+            if result and 'error' not in result:
+                results[unit] = result
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return results
+
+
+def archived_snapshot(folder):
+    path = newest(folder, '*Z.json')
+    payload = read_json(path) if path else None
+    return payload if isinstance(payload, dict) else {}
+
+
+def market_quote(db, symbol, snapshot, now):
+    if db is None:
+        ticker = snapshot.get(symbol+'_24h', {})
+        updated = ticker.get('closeTime') or snapshot.get('time', {}).get('serverTime')
+        mark = snapshot.get(symbol+'_mark', {})
+        interest = snapshot.get('openInterest', {})
+    else:
+        updated, ticker = latest_row(db, symbol, 'ticker')
+        mark_time, mark = latest_row(db, symbol, 'mark')
+        oi_time, interest = latest_row(db, symbol, 'openInterest')
+        if not mark_time or not -5000 <= now-mark_time <= 20000:
+            mark = None
+        if not oi_time or not -5000 <= now-oi_time <= 20000:
+            interest = None
+    ticker, mark, interest = ticker or {}, mark or {}, interest or {}
+    return dict(updated=updated, ageSec=age_seconds(updated, now),
+                fresh=bool(db and updated and -5000 <= now-updated <= 20000),
+                source='database' if db else 'snapshot', lastPrice=ticker.get('lastPrice'),
+                markPrice=mark.get('markPrice'), fundingRate=mark.get('lastFundingRate'),
+                openInterest=interest.get('openInterest'), changePct=ticker.get('priceChangePercent'),
+                highPrice=ticker.get('highPrice'), lowPrice=ticker.get('lowPrice'), quoteVolume=ticker.get('quoteVolume'))
+
+
+def orderbook(db, symbol, snapshot, now):
+    if db is None:
+        payload = snapshot.get('depth')
+    else:
+        updated, payload = latest_row(db, symbol, 'depth')
+        if not updated or not -5000 <= now-updated <= 20000:
+            return None
+    if not isinstance(payload, dict):
+        return None
+    try:
+        result = {side: [[float(price), float(size)] for price, size in payload[side][:10]]
+                  for side in ('bids', 'asks')}
+        if any(not 0 < value < math.inf for rows in result.values() for row in rows for value in row):
+            return None
+        if result['bids'][0][0] < result['asks'][0][0]:
+            return result
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None
+
+
+def archived_bars(snapshot, symbol, frame):
+    rows = snapshot.get('spot5m' if frame == 'spot_5m' else symbol+'_'+frame)
+    cutoff = snapshot.get('time', {}).get('serverTime', 0)
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if isinstance(row, list) and len(row) >= 7 and row[6] < cutoff]
+
+
+def recent_bars(db, snapshot, symbol, frame, limit, now):
+    if db is None:
+        return archived_bars(snapshot, symbol, frame)[-limit:]
+    width = WIDTH[frame.removeprefix('spot_')]
+    rows = db.execute('''SELECT payload FROM candles WHERE symbol=? AND frame=? AND opened<?
+                         ORDER BY opened DESC LIMIT ?''', (symbol, frame, now//width*width, limit))
+    return [json.loads(row[0]) for row in rows][::-1]
+
+
+def coverage(db, symbol, snapshot):
+    if db is None:
+        return {frame: dict(count=len(bars), latestOpenMs=bars[-1][0]) for frame in FRAMES
+                if (bars := archived_bars(snapshot, symbol, frame))}
+    rows = db.execute('''SELECT frame,count(*),max(opened) FROM candles
+                         WHERE symbol=? GROUP BY frame ORDER BY frame''', (symbol,))
+    return {frame: {'count': count, 'latestOpenMs': opened} for frame, count, opened in rows}
+
+
+def market_info(data, db, symbol, now, include_coverage=False, detail=False):
+    folder = data/'klines'/symbol
+    snapshot = archived_snapshot(folder) if db is None else {}
+    quote = market_quote(db, symbol, snapshot, now)
+    files = list((folder/'predictions').glob('*.json'))
+    result = dict(symbol=symbol, quote=quote, predictionCount=len(files))
+    if include_coverage:
+        result['coverage'] = coverage(db, symbol, snapshot)
+    if not detail:
+        result['trend'] = [float(row[4]) for row in recent_bars(db, snapshot, symbol, '5m', 36, now)]
+        return result
+    card = scorecard(folder, now)
+    forecasts = []
+    for path in sorted(files, reverse=True):
+        record = read_json(path)
+        if (not isinstance(record, dict) or record.get('symbol') != symbol or not path.stem.isdigit()
+                or int(path.stem) != record.get('snapshotMs') or record['snapshotMs'] > now
+                or not isinstance(record.get('horizons'), dict) or '1h' not in record['horizons']):
+            continue
+        forecasts.append(dict(record, results=prediction_result(folder, record, now)))
+        if len(forecasts) == 10:
+            break
+    latest = forecasts[0] if forecasts else None
+    result.update(latestPrediction=latest, latestResults=latest['results'] if latest else {},
+                  scorecard=card, accuracy=accuracy_brief(card['primary']), recentPredictions=forecasts,
+                  depth=orderbook(db, symbol, snapshot, now))
+    if latest is None:
+        result['performance'] = []
+        for frame in ('5m', '15m', '1h', '4h', '1d'):
+            bars = recent_bars(db, snapshot, symbol, frame, 32, now)
+            if bars and float(bars[-1][1]) > 0:
+                last = bars[-1]
+                result['performance'].append(dict(frame=frame, closedAt=last[6]+1,
+                    changePct=100*(float(last[4])/float(last[1])-1), trend=[float(row[4]) for row in bars]))
+    return result
+
+
+def discover_symbols(data, db, now):
+    symbols = []
+    if db is not None:
+        active = watchlist(db, now)
+        symbols.extend(symbol for symbol in active if SYMBOL.fullmatch(symbol) and db.execute(
+            "SELECT 1 FROM latest WHERE symbol=? AND name='ticker'", (symbol,)).fetchone())
+    root = data/'klines'
+    if root.is_dir():
+        symbols.extend(sorted(path.name for path in root.iterdir() if not path.is_symlink() and path.is_dir()
+                              and SYMBOL.fullmatch(path.name)))
+    return list(dict.fromkeys(symbols))
+
+
+def overview(data=DEFAULT_DATA, now=None, include_coverage=False):
+    data, now = Path(data), now or now_ms()
+    db = open_database(data)
+    try:
+        collector_time, collector = latest_row(db, '', 'collector')
+        verification = read_json(data/'verification.json', {})
+        verifier_time = verification.get('time') if isinstance(verification, dict) else None
+        services = {
+            'collector': service_status(collector, collector_time, now, 30),
+            'verifier': service_status(verification, verifier_time, now, 90),
+        }
+        symbols = [market_info(data, db, symbol, now, include_coverage) for symbol in discover_symbols(data, db, now)]
+        database_path = data/'market.sqlite3'
+        archive = archive_status(db) if db is not None else dict(pendingRows=0, parts=0, archivedRows=0, sizeBytes=0)
+        archive_time, archive_heartbeat = latest_row(db, '', 'archive')
+        if isinstance(archive_heartbeat, dict):
+            archive.update(lastBatchRows=archive_heartbeat.get('lastBatchRows', 0),
+                           error=archive_heartbeat.get('error'), ageSec=age_seconds(archive_time, now))
+        configured = configured_watchlist(db) if db is not None else []
+        return {
+            'generatedAt': now,
+            'mode': ('live' if services['collector']['status'] in ('healthy', 'degraded') else 'delayed') if db else 'offline',
+            'database': {'available': db is not None,
+                         'sizeMiB': round(database_path.stat().st_size/1048576, 2) if database_path.exists() else 0},
+            'archive': archive,
+            'watchlist': {'symbols': configured, 'limit': MAX_WATCH},
+            'services': services,
+            'symbols': symbols,
+        }
+    finally:
+        if db is not None:
+            db.close()
+
+
+def symbol_detail(symbol, data=DEFAULT_DATA, now=None):
+    if not SYMBOL.fullmatch(symbol):
+        raise ValueError('invalid symbol')
+    data, now = Path(data), now or now_ms()
+    db = open_database(data)
+    try:
+        if symbol not in discover_symbols(data, db, now):
+            raise FileNotFoundError(symbol)
+        return {'generatedAt': now, **market_info(data, db, symbol, now, detail=True)}
+    finally:
+        if db is not None:
+            db.close()
+
+
+def candle_rows(symbol, frame='5m', limit=120, data=DEFAULT_DATA):
+    if not SYMBOL.fullmatch(symbol) or frame not in FRAMES:
+        raise ValueError('invalid candle request')
+    limit = max(10, min(400, int(limit)))
+    data = Path(data)
+    db = open_database(data)
+    try:
+        now = now_ms()
+        if symbol not in discover_symbols(data, db, now):
+            raise FileNotFoundError(symbol)
+        snapshot = archived_snapshot(data/'klines'/symbol) if db is None else {}
+        payloads = recent_bars(db, snapshot, symbol, frame, limit, now)
+        source = 'database' if db else 'snapshot'
+        candles = [{'openMs': row[0], 'open': row[1], 'high': row[2], 'low': row[3],
+                    'close': row[4], 'volume': row[5], 'closeMs': row[6]}
+                   for row in payloads if isinstance(row, list) and len(row) >= 7]
+        return {'symbol': symbol, 'frame': frame, 'source': source, 'candles': candles}
+    finally:
+        if db is not None:
+            db.close()
+
+
+class DashboardHandler(BaseHTTPRequestHandler):
+    server_version = 'MarketDataHub/2.0'
+
+    def log_message(self, format, *args):
+        print('%s - %s' % (self.address_string(), format % args), flush=True)
+
+    @property
+    def data_dir(self):
+        return self.server.data_dir
+
+    @property
+    def static_dir(self):
+        return self.server.static_dir
+
+    def end_headers(self):
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; "
+                         "frame-ancestors 'none'; style-src 'self'; img-src 'self' data:; connect-src 'self'")
+        super().end_headers()
+
+    def send_bytes(self, body, content_type, status=HTTPStatus.OK, cache='no-store'):
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', cache)
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
+
+    def send_json(self, payload, status=HTTPStatus.OK):
+        body = json.dumps(payload, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
+        self.send_bytes(body, 'application/json; charset=utf-8', status)
+
+    def send_error_json(self, status, message):
+        self.send_json({'error': message}, status)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        request = urlparse(self.path)
+        try:
+            if request.path == '/healthz':
+                return self.send_json({'status': 'ok', 'time': now_ms()})
+            if request.path == '/api/overview':
+                coverage_requested = parse_qs(request.query).get('coverage') == ['1']
+                return self.send_json(overview(self.data_dir, include_coverage=coverage_requested))
+            if request.path == '/api/watchlist':
+                db = open_database(self.data_dir)
+                if db is None:
+                    raise FileNotFoundError('database')
+                try:
+                    return self.send_json({'symbols': configured_watchlist(db), 'limit': MAX_WATCH})
+                finally:
+                    db.close()
+            match = re.fullmatch(r'/api/symbols/([A-Z0-9]+USDT)', request.path)
+            if match:
+                return self.send_json(symbol_detail(match.group(1), self.data_dir))
+            match = re.fullmatch(r'/api/symbols/([A-Z0-9]+USDT)/candles', request.path)
+            if match:
+                params = parse_qs(request.query)
+                frame = params.get('frame', ['5m'])[0]
+                limit = params.get('limit', ['120'])[0]
+                return self.send_json(candle_rows(match.group(1), frame, limit, self.data_dir))
+            if request.path.startswith('/api/'):
+                return self.send_error_json(HTTPStatus.NOT_FOUND, 'API endpoint not found')
+            return self.serve_static(request.path)
+        except FileNotFoundError:
+            self.send_error_json(HTTPStatus.NOT_FOUND, 'symbol not found')
+        except (ValueError, TypeError):
+            self.send_error_json(HTTPStatus.BAD_REQUEST, 'invalid request')
+        except (OSError, sqlite3.Error):
+            self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, 'market data not ready')
+
+    def mutation_allowed(self):
+        origin = self.headers.get('Origin')
+        return not origin or urlparse(origin).netloc == self.headers.get('Host')
+
+    def do_POST(self):
+        request = urlparse(self.path)
+        if request.path != '/api/watchlist':
+            return self.send_error_json(HTTPStatus.NOT_FOUND, 'API endpoint not found')
+        if not self.mutation_allowed():
+            return self.send_error_json(HTTPStatus.FORBIDDEN, 'cross-origin mutation rejected')
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 4096:
+                raise ValueError('invalid body')
+            payload = json.loads(self.rfile.read(length))
+            symbol = str(payload['symbol']).strip().upper().replace('/', '')
+            self.send_json(update_watch(self.data_dir, symbol, now=now_ms()), HTTPStatus.CREATED)
+        except FileNotFoundError:
+            self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, 'market data not ready')
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
+            self.send_error_json(HTTPStatus.BAD_REQUEST, str(error) or 'invalid request')
+        except (OSError, sqlite3.Error):
+            self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, 'watchlist update failed')
+
+    def do_DELETE(self):
+        request = urlparse(self.path)
+        match = re.fullmatch(r'/api/watchlist/([A-Z0-9]+USDT)', request.path)
+        if not match:
+            return self.send_error_json(HTTPStatus.NOT_FOUND, 'API endpoint not found')
+        if not self.mutation_allowed():
+            return self.send_error_json(HTTPStatus.FORBIDDEN, 'cross-origin mutation rejected')
+        try:
+            self.send_json(update_watch(self.data_dir, match.group(1), remove=True))
+        except FileNotFoundError:
+            self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, 'market data not ready')
+        except ValueError as error:
+            self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+        except (OSError, sqlite3.Error):
+            self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, 'watchlist update failed')
+
+    def serve_static(self, request_path):
+        name = 'index.html' if request_path == '/' else request_path.removeprefix('/')
+        if name == 'charts.js':
+            path = CHARTS/'dist/lightweight-charts.standalone.production.js'
+        elif name == 'licenses.txt':
+            content = (self.static_dir/'third-party.txt').read_bytes()+b'\n'+(CHARTS/'LICENSE').read_bytes()
+            return self.send_bytes(content, 'text/plain; charset=utf-8')
+        elif name in STATIC:
+            path = self.static_dir/name
+        else:
+            return self.send_error_json(HTTPStatus.NOT_FOUND, 'not found')
+        if not path.is_file():
+            return self.send_error_json(HTTPStatus.NOT_FOUND, 'not found')
+        mime = mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
+        self.send_bytes(path.read_bytes(), mime, cache='no-cache')
+
+
+class DashboardServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, data_dir, static_dir):
+        self.data_dir = Path(data_dir)
+        self.static_dir = Path(static_dir)
+        super().__init__(address, DashboardHandler)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--host', default=os.environ.get('MDH_WEB_HOST', '127.0.0.1'))
+    parser.add_argument('--port', type=int, default=int(os.environ.get('MDH_WEB_PORT', '8080')))
+    parser.add_argument('--data', type=Path, default=Path(os.environ.get('MDH_DATA_DIR', DEFAULT_DATA)))
+    parser.add_argument('--static', type=Path, default=Path(os.environ.get('MDH_STATIC_DIR', DEFAULT_STATIC)))
+    args = parser.parse_args()
+    if not args.static.is_dir():
+        parser.error(f'static directory not found: {args.static}')
+    server = DashboardServer((args.host, args.port), args.data, args.static)
+    print(f'MarketDataHub dashboard listening on http://{args.host}:{server.server_port}', flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == '__main__':
+    main()

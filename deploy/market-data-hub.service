@@ -1,0 +1,22 @@
+[Unit]
+Description=MarketDataHub public market collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=deploy
+WorkingDirectory=/home/deploy/market-data-hub
+ExecStart=/usr/bin/python3 -Bu collector.py
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/deploy/market-data-hub/data
+MemoryMax=450M
+CPUQuota=80%
+
+[Install]
+WantedBy=multi-user.target

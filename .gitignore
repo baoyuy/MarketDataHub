@@ -1,0 +1,14 @@
+/data/
+/server-ssh.config
+/bin/
+.env
+.env.*
+!.env.example
+node_modules/
+*.sqlite3*
+*.pem
+*.key
+.venv/
+__pycache__/
+*.pyc
+.DS_Store

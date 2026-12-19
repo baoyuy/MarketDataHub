@@ -1,0 +1,22 @@
+[Unit]
+Description=MarketDataHub forecast verification and Beijing daily/weekly reports
+After=network-online.target market-data-hub.service
+Wants=market-data-hub.service
+
+[Service]
+Type=simple
+User=deploy
+WorkingDirectory=/home/deploy/market-data-hub
+ExecStart=/usr/bin/python3 -Bu verifier.py
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/deploy/market-data-hub/data
+MemoryMax=300M
+CPUQuota=40%
+
+[Install]
+WantedBy=multi-user.target

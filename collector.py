@@ -1,0 +1,382 @@
+"""Supervise the Go WebSocket process and reconcile closed data with public REST."""
+
+import json
+import logging
+import os
+import signal
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+import archive
+from storage import (CORE, DAY, DERIVATIVES, MINUTE, ROOT, WIDTH, cache_indicators, database,
+                     archive_status, get, missing_start, now_ms, public, put, queue_event, sample,
+                     save_bars, watchlist)
+
+
+STOP = threading.Event()
+BACKOFF = 0
+
+
+class PublicationPending(Exception):
+    pass
+
+
+def request(origin, path, **params):
+    global BACKOFF
+    if time.monotonic() < BACKOFF:
+        raise ValueError('REST rate-limit backoff')
+    url = origin+path+'?'+urllib.parse.urlencode(params)
+    try:
+        with urllib.request.urlopen(url, timeout=5) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code in (418, 429):
+            BACKOFF = time.monotonic()+max(60, int(error.headers.get('Retry-After', 60)))
+        raise
+
+
+def event_identity(kind, row):
+    plain = kind.removeprefix('spot_')
+    if plain == 'aggTrade':
+        return row.get('a')
+    if plain == 'depth20':
+        return row.get('u', row.get('lastUpdateId'))
+    if plain == 'bookTicker':
+        return row.get('u', row.get('T', row.get('E')))
+    if plain == 'kline_1m':
+        candle = row.get('k', {})
+        return ':'.join(str(value) for value in
+                        (candle.get('t'), row.get('E'), candle.get('n'), candle.get('x'), candle.get('c'), candle.get('v')))
+    if plain == 'forceOrder':
+        order = row.get('o', {})
+        return ':'.join(str(value) for value in
+                        (row.get('E'), *(order.get(name, '') for name in ('T', 's', 'S', 'p', 'q', 'ap', 'z', 'X'))))
+    return row.get('E', row.get('T'))
+
+
+def stream_event(db, event, now):
+    symbol, kind, row = event['symbol'], event['kind'], event['data']
+    embedded = row.get('s') or row.get('o', {}).get('s')
+    timestamp = row.get('E', row.get('T', row.get('k', {}).get('T', now)))
+    if (embedded is not None and embedded != symbol) or not -5000 <= now-timestamp < 30000:
+        return
+    market = 'spot' if kind.startswith('spot_') else 'futures'
+    plain = kind.removeprefix('spot_')
+    queue_event(db, 'websocket', market, symbol, plain, timestamp, now, row, event_identity(kind, row))
+    prefix = 'spot:' if market == 'spot' else ''
+    if plain == 'bookTicker':
+        stamp = row.get('T', row.get('E', now))
+        put(db, symbol, prefix+'ticker/bookTicker', stamp, dict(symbol=symbol, bidPrice=row['b'], askPrice=row['a'],
+                                                                bidQty=row['B'], askQty=row['A'], time=stamp))
+    elif plain == 'depth20':
+        save_depth(db, symbol, dict(T=timestamp, bids=row['bids'] if 'bids' in row else row['b'],
+                                   asks=row['asks'] if 'asks' in row else row['a'],
+                                   lastUpdateId=row.get('u', row.get('lastUpdateId'))), prefix)
+    elif plain == 'ticker':
+        close = row.get('C', timestamp)
+        put(db, symbol, prefix+'ticker', close, dict(symbol=symbol, closeTime=close, lastPrice=row['c'],
+            highPrice=row['h'], lowPrice=row['l'], quoteVolume=row['q'], priceChangePercent=row['P']))
+    elif plain == 'markPrice':
+        put(db, symbol, 'mark', timestamp, dict(symbol=symbol, time=timestamp, markPrice=row['p'],
+            indexPrice=row['i'], lastFundingRate=row['r'], nextFundingTime=row['T']))
+    elif plain == 'kline_1m':
+        candle = row['k']
+        bar = [candle[name] for name in ('t', 'o', 'h', 'l', 'c', 'v', 'T', 'q', 'n', 'V', 'Q')]+['0']
+        frame = 'spot_1m' if market == 'spot' else '1m'
+        put(db, symbol, kind, timestamp, bar)
+        if candle['x']:
+            save_bars(db, symbol, frame, [bar], now)
+    elif plain == 'aggTrade':
+        put(db, symbol, kind, row['T'], dict(time=row['T'], id=row.get('a'), price=row['p'], quantity=row['q'],
+                                             maker=bool(row.get('m')), firstId=row.get('f'), lastId=row.get('l')))
+    elif plain == 'forceOrder':
+        order = row['o']
+        put(db, symbol, 'liquidation', timestamp, dict(time=order.get('T', timestamp), side=order.get('S'),
+            orderType=order.get('o'), timeInForce=order.get('f'), quantity=order.get('q'), price=order.get('p'),
+            averagePrice=order.get('ap'), status=order.get('X'), filledQuantity=order.get('z')))
+    put(db, symbol, 'ws:'+kind, timestamp, timestamp)
+
+
+def save_depth(db, symbol, payload, prefix=''):
+    put(db, symbol, prefix+'depth', payload['T'], payload)
+    summary = {side: round(sum(float(price)*float(size) for price, size in payload[side][:10]), 2)
+               for side in ('bids', 'asks')}
+    summary.update(bid=payload['bids'][0][0], ask=payload['asks'][0][0], time=payload['T'])
+    period = 5000 if symbol in CORE else 15000
+    sample(db, symbol, prefix+'depth', payload['T']//period*period, summary)
+
+
+def stream():
+    db = database()
+    while not STOP.is_set():
+        symbols = watchlist(db, now_ms())
+        if not symbols:
+            STOP.wait(2)
+            continue
+        process = None
+        try:
+            process = subprocess.Popen([ROOT/'bin/stream', *symbols], stdout=subprocess.PIPE)
+            logging.info('stream started: %s', ','.join(symbols))
+            for line in process.stdout:
+                now = now_ms()
+                with db:
+                    payload = json.loads(line)
+                    for item in payload.values() if isinstance(payload, dict) else payload:
+                        try:
+                            stream_event(db, item, now)
+                        except (IndexError, ValueError, KeyError, TypeError) as error:
+                            logging.warning('invalid websocket item: %s', error)
+                if STOP.is_set() or set(symbols) != set(watchlist(db, now)):
+                    break
+        except Exception:
+            logging.exception('stream failed')
+        finally:
+            if process is not None:
+                process.terminate()
+                process.wait(timeout=10)
+        STOP.wait(2)
+
+
+def archive_stream():
+    db = database()
+    interval = max(1, int(os.environ.get('MDH_ARCHIVE_INTERVAL', '5')))
+    batch = max(100, int(os.environ.get('MDH_ARCHIVE_BATCH', '10000')))
+    failure = None
+    try:
+        while not STOP.is_set():
+            try:
+                count = archive.archive_once(db, limit=batch)
+                failure = None
+                with db:
+                    put(db, '', 'archive', now_ms(), dict(**archive_status(db), lastBatchRows=count, error=None))
+                if count >= batch:
+                    continue
+            except Exception as error:
+                failure = str(error)
+                logging.exception('archive failed')
+                with db:
+                    put(db, '', 'archive', now_ms(), dict(**archive_status(db), lastBatchRows=0, error=failure))
+            STOP.wait(interval)
+        for _ in range(3):
+            if not archive.archive_once(db, limit=batch):
+                break
+    finally:
+        db.close()
+
+
+def backfill(db, symbol, frame, now):
+    unit = frame.removeprefix('spot_')
+    width = WIDTH[unit]
+    spot = frame.startswith('spot_')
+    end = now//width*width
+    count = 60 if frame == 'spot_5m' else 400
+    start = missing_start(db, symbol, frame, end, count)
+    if start >= end:
+        put(db, symbol, 'confirmed:'+frame, end, end)
+        if not spot and unit != '1m':
+            cache_indicators(db, symbol, unit, now)
+        return
+    origin, path = (public.SPOT, '/api/v3/klines') if spot else (public.BASE, '/fapi/v1/klines')
+    for _ in range(4):
+        until = min(start+498*width, end)
+        rows = request(origin, path, symbol=symbol, interval=unit, startTime=start, endTime=until, limit=499)
+        if len(rows) < 2 or rows[-1][0] != until or rows[-2][6]+1 != until:
+            raise ValueError(f'{frame} waiting for following candle')
+        rows = rows[:-1]
+        if rows[0][0] != start:
+            oldest = db.execute('SELECT min(opened) FROM candles WHERE symbol=? AND frame=?', (symbol, frame)).fetchone()[0]
+            if rows[0][0] < start or oldest is not None and oldest < rows[0][0]:
+                raise ValueError(f'{frame} gap before first returned bar')
+        with db:
+            save_bars(db, symbol, frame, rows, now)
+            if rows[0][0] != start:
+                put(db, symbol, 'first:'+frame, rows[0][0], rows[0][0])
+            put(db, symbol, 'confirmed:'+frame, until, until)
+        start = until
+        if start >= end:
+            break
+    if start < end:
+        raise ValueError('catch-up continues next cycle')
+    if not spot and unit != '1m':
+        cache_indicators(db, symbol, unit, now)
+
+
+def collect_global(db, task, symbols):
+    now = now_ms()
+    if task == 'clock':
+        stamp = request(public.BASE, '/fapi/v1/time')['serverTime']
+        put(db, '', task, now, dict(offset=stamp-(now+now_ms())//2))
+    elif task in ('exchangeInfo', 'fundingInfo'):
+        payload = request(public.BASE, '/fapi/v1/'+task)
+        rows = payload['symbols'] if task == 'exchangeInfo' else payload
+        indexed = {row['symbol']: row for row in rows}
+        if task == 'exchangeInfo':
+            put(db, '', 'perpetuals', now, [row['symbol'] for row in rows if row['status'] == 'TRADING'
+                and row['contractType'] == 'PERPETUAL' and row['quoteAsset'] == 'USDT'])
+        for symbol in symbols:
+            put(db, symbol, task, now, [indexed[symbol]] if symbol in indexed else [])
+    elif task == 'market':
+        contracts = set(get(db, '', 'perpetuals', now, 1800000))
+        rows = request(public.BASE, '/fapi/v1/ticker/24hr')
+        for ticker in rows:
+            if ticker['symbol'] in contracts:
+                put(db, ticker['symbol'], task, ticker['closeTime'], ticker)
+                sample(db, ticker['symbol'], 'market5m', now//300000*300000,
+                       [ticker['lastPrice'], ticker['priceChangePercent'], ticker['quoteVolume']])
+    elif task == 'announcements':
+        payload = request(public.ANNOUNCEMENTS, '/bapi/composite/v1/public/cms/article/list/query',
+                          type=1, pageNo=1, pageSize=10)
+        items = [{field: item[field] for field in ('title', 'code', 'releaseDate')}
+                 for catalog in payload['data']['catalogs'] for item in catalog['articles']]
+        put(db, '', task, now, items)
+    elif task == 'cleanup':
+        for name, days in (('depth', 7), ('openInterest', 90), ('market5m', 30)):
+            db.execute("""DELETE FROM series WHERE name IN ('depth','openInterest','market5m')
+                          AND name=? AND observed<?""", (name, now-days*DAY))
+        db.execute('DELETE FROM watch WHERE until_ms<=?', (now,))
+
+
+def collect_symbol(db, symbol, task):
+    now = now_ms()
+    if task.removeprefix('spot_') in WIDTH:
+        backfill(db, symbol, task, now)
+    elif task in DERIVATIVES:
+        previous = db.execute('SELECT max(observed) FROM series WHERE symbol=? AND name=?', (symbol, task)).fetchone()[0]
+        width = WIDTH['5m']
+        boundary = now//width*width
+        shift = width if task == 'takerlongshortRatio' else 0
+        expected = boundary-shift
+        start = max(expected-300*width, (previous or 0)-width)
+        count = (expected-start)//width+1
+        rows = request(public.BASE, '/futures/data/'+task, symbol=symbol, period='5m', startTime=start+shift, limit=count)
+        if not rows or any(row.get('symbol', symbol) != symbol for row in rows):
+            raise ValueError('invalid derivatives response')
+        for row in rows:
+            if not start <= row['timestamp'] <= expected or row['timestamp'] % width:
+                raise ValueError('invalid derivatives timestamp')
+            sample(db, symbol, task, row['timestamp'], row)
+        if rows[-1]['timestamp'] < expected:
+            db.commit()
+            raise PublicationPending()
+    elif task == 'fundingRate':
+        rows = request(public.BASE, '/fapi/v1/fundingRate', symbol=symbol, startTime=now-31*DAY, limit=1000)
+        if not rows or any(row['symbol'] != symbol for row in rows):
+            raise ValueError('invalid funding response')
+        info = get(db, symbol, 'fundingInfo', now, 1800000)
+        hours = int(info[0]['fundingIntervalHours']) if info else 8
+        if now-rows[-1]['fundingTime'] >= hours*60*MINUTE:
+            raise ValueError('waiting for funding settlement')
+        for row in rows:
+            sample(db, symbol, task, row['fundingTime'], row)
+    elif task == 'spotInfo':
+        payload = request(public.SPOT, '/api/v3/exchangeInfo', symbol=symbol)['symbols'][0]
+        put(db, symbol, task, now, {key: payload[key] for key in ('symbol', 'status', 'baseAsset', 'quoteAsset')})
+    elif task == 'openInterest':
+        row = request(public.BASE, '/fapi/v1/openInterest', symbol=symbol)
+        put(db, symbol, task, row['time'], row)
+        sample(db, symbol, task, row['time'], row)
+    else:
+        try:
+            get(db, symbol, task, now, 6000)
+            return
+        except ValueError:
+            pass
+        name, timestamp = {'ticker': ('ticker/24hr', 'closeTime'), 'mark': ('premiumIndex', 'time'),
+                           'depth': ('depth', 'T'), 'ticker/bookTicker': ('ticker/bookTicker', 'time')}[task]
+        row = request(public.BASE, '/fapi/v1/'+name, symbol=symbol)
+        if task == 'depth':
+            save_depth(db, symbol, row)
+        else:
+            put(db, symbol, task, row[timestamp], row)
+
+
+def execute(symbol, task, symbols):
+    db = database()
+    try:
+        with db:
+            if symbol:
+                collect_symbol(db, symbol, task)
+            else:
+                collect_global(db, task, symbols)
+    finally:
+        db.close()
+
+
+def jobs(symbols, now):
+    for task, seconds in [('clock', 30), ('exchangeInfo', 600), ('fundingInfo', 300), ('market', 300),
+                          ('announcements', 300), ('cleanup', 3600)]:
+        yield '', task, now+seconds*1000
+    for symbol in symbols:
+        yield symbol, 'openInterest', now+(7000 if symbol in CORE else 8000)
+        for task in ('ticker', 'mark', 'depth', 'ticker/bookTicker'):
+            yield symbol, task, now+(10000 if symbol in CORE else 12000)
+        for frame in (*public.INTERVALS, '1m', 'spot_5m', 'spot_1m'):
+            width = WIDTH[frame.removeprefix('spot_')]
+            yield symbol, frame, (now//width+1)*width+4000
+        for task in DERIVATIVES:
+            yield symbol, task, (now//(5*MINUTE)+1)*5*MINUTE+35000
+        yield symbol, 'fundingRate', (now//(60*MINUTE)+1)*60*MINUTE+3000
+        yield symbol, 'spotInfo', now+3600000
+
+
+def serve():
+    db = database(initialize=True)
+    stream_thread = threading.Thread(target=stream, daemon=True)
+    archive_thread = threading.Thread(target=archive_stream, daemon=True)
+    stream_thread.start()
+    archive_thread.start()
+    next_run, active, failures, waiting = {}, {}, {}, set()
+    previous = ()
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        while not STOP.is_set():
+            now = now_ms()
+            if not stream_thread.is_alive():
+                raise RuntimeError('websocket supervisor exited')
+            if not archive_thread.is_alive():
+                raise RuntimeError('archive supervisor exited')
+            symbols = watchlist(db, now)
+            if set(symbols) != set(previous):
+                for task in ('exchangeInfo', 'fundingInfo'):
+                    next_run.pop(('', task), None)
+                previous = symbols
+            for key, future in list(active.items()):
+                if future.done():
+                    del active[key]
+                    error = future.exception()
+                    waiting.discard(key)
+                    if isinstance(error, PublicationPending):
+                        failures.pop(key, None)
+                        waiting.add(key)
+                        next_run[key] = now+30000
+                    elif error:
+                        failures[key] = failures.get(key, 0)+1
+                        delay = min(300, 2**min(9, failures[key]))
+                        if isinstance(error, urllib.error.HTTPError) and error.code == 400:
+                            delay = 900
+                        next_run[key] = now+delay*1000
+                        logging.warning('%s %s: %s (retry %ds)', *key, error, delay)
+                    else:
+                        failures.pop(key, None)
+            for symbol, task, due in jobs(symbols, now):
+                key = symbol, task
+                if key not in active and now >= next_run.get(key, 0) and time.monotonic() >= BACKOFF:
+                    next_run[key] = due
+                    active[key] = workers.submit(execute, symbol, task, symbols)
+            with db:
+                put(db, '', 'collector', now, dict(symbols=symbols, failed=[':'.join(key) for key in failures if not key[0] or key[0] in symbols],
+                                                   waiting=[':'.join(key) for key in sorted(waiting) if key[0] in symbols],
+                                                   queued=len(active), restBackoff=max(0, int(BACKOFF-time.monotonic()))))
+            STOP.wait(1)
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
+    signal.signal(signal.SIGTERM, lambda *_: STOP.set())
+    signal.signal(signal.SIGINT, lambda *_: STOP.set())
+    serve()

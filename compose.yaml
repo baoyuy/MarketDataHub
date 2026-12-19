@@ -1,0 +1,71 @@
+name: market-data-hub
+
+x-app: &app
+  image: ${MDH_IMAGE:-marketdatahub:local}
+  user: "${MDH_UID:-10001}:${MDH_GID:-10001}"
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  tmpfs:
+    - /tmp:size=32m,mode=1777
+  volumes:
+    - ${MDH_DATA_PATH:-hub-data}:/app/data
+  environment:
+    TZ: Asia/Shanghai
+    MDH_ARCHIVE_INTERVAL: ${MDH_ARCHIVE_INTERVAL:-5}
+    MDH_ARCHIVE_BATCH: ${MDH_ARCHIVE_BATCH:-10000}
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  collector:
+    <<: *app
+    build:
+      context: .
+      target: runtime
+    command: ["python3", "-Bu", "collector.py"]
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "python3", "-B", "container_health.py", "collector"]
+      interval: 30s
+      timeout: 5s
+      retries: 4
+      start_period: 90s
+
+  verifier:
+    <<: *app
+    command: ["python3", "-Bu", "verifier.py"]
+    stop_grace_period: 20s
+    depends_on:
+      collector:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-B", "container_health.py", "verifier"]
+      interval: 30s
+      timeout: 5s
+      retries: 4
+      start_period: 90s
+
+  web:
+    <<: *app
+    command: ["python3", "-Bu", "web.py"]
+    volumes:
+      - ${MDH_DATA_PATH:-hub-data}:/app/data
+    ports:
+      - "${MDH_WEB_BIND:-127.0.0.1}:${MDH_WEB_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "python3", "-B", "container_health.py", "web"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  hub-data:

@@ -1,0 +1,4 @@
+interface:
+  display_name: "永续合约分析"
+  short_description: "给出唯一的合约主方向和估计置信度，分币种验证预测准确率与计划表现"
+  default_prompt: "使用 $nofx-futures-analysis 分析 BTCUSDT，先给1小时主方向、估计置信度和主计划，再复核上次预测与本币准确率。"
