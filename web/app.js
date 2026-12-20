@@ -380,7 +380,7 @@ function renderStorage(archive) {
   byId('compaction').hidden = !compaction;
   if (compaction) {
     const label = byId('merge-state');
-    label.textContent = { idle: '待命', working: '合并中', blocked: '受阻', disabled: '已停用' }[compaction.state] || '未知';
+    label.textContent = { idle: '待命', working: '合并中', blocked: '受阻', disabled: '已停用', waiting: '等待维护锁' }[compaction.state] || '未知';
     label.className = `tag ${compaction.state === 'blocked' ? 'neutral' : compaction.state === 'working' ? 'up' : ''}`;
     byId('merge-parts').textContent = price(compaction.mergedParts, 0);
     byId('merge-rows').textContent = price(compaction.verifiedRows, 0);
@@ -396,6 +396,7 @@ function renderStorage(archive) {
   byId('disk-free').textContent = bytes(storage.freeBytes);
   byId('disk-total').textContent = bytes(storage.totalBytes);
   byId('disk-growth').textContent = bytes(storage.dailyBytes);
+  for (const days of [30, 90]) byId(`disk-${days}`).textContent = storage.dailyBytes ? bytes(days*storage.dailyBytes) : '—';
   byId('disk-days').textContent = storage.remainingDays == null ? '—'
     : storage.remainingDays === 0 && storage.freeBytes > 0 ? '<0.1 天' : `${storage.remainingDays} 天`;
   byId('profile-rows').textContent = price(storage.profiledRows, 0);
@@ -440,6 +441,7 @@ function renderSystem(data) {
       : '等待首批原始事件 · 按 UTC 日期、市场和事件类型分区';
   byId('archive-note').className = `note ${archive.error ? 'down' : ''}`;
   renderStorage(archive);
+  Integrity.render(data.integrity);
   Monitor.quality(data.quality || []);
   renderWatchConfig(data.watchlist || { symbols: [], limit: 32 });
   byId('coverage').replaceChildren(...data.symbols.map((item) => {
@@ -678,7 +680,12 @@ async function refresh(enter = false) {
     state.watchlist = overview.watchlist?.symbols || [];
     state.services = overview.services;
     const archive = overview.archive;
+    const notices = overview.integrity?.warnings || [];
+    const banner = byId('ops-notice');
+    banner.hidden = !notices.length;
+    banner.textContent = notices.join(' · ') + (state.view !== 'system' ? '　查看系统状态 →' : '');
     const issues = Object.values(state.services).some((service) => service.status !== 'healthy')
+      || notices.length > 0
       || Boolean(archive?.error || archive?.storage?.warning || archive?.compaction?.error || archive?.compaction?.state === 'blocked');
     document.querySelector('nav a[href="#system"]').classList.toggle('issue', issues && overview.mode !== 'offline');
     const current = state.symbols.find((item) => item.symbol === state.symbol) || state.symbols[0];

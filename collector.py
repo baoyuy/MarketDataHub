@@ -13,7 +13,11 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 import archive
+import backup
+import operations
 import compaction
+import series_quality
+import stream_quality
 from research import HEAT_SLOTS, HEAT_STEP
 from storage import (CORE, DAY, DERIVATIVES, MINUTE, ROOT, WIDTH, cache_indicators, database,
                      archive_status, frame_start, get, missing_start, now_ms, public, put, queue_event,
@@ -62,20 +66,39 @@ def event_identity(kind, row):
 
 
 def stream_event(db, event, now):
+    if event['kind'] == '_link':
+        stream_quality.link(db, event['data'], now)
+        return
     symbol, kind, row = event['symbol'], event['kind'], event['data']
-    embedded = row.get('s') or row.get('o', {}).get('s')
-    timestamp = row.get('E', row.get('T', row.get('k', {}).get('T', now)))
-    if (embedded is not None and embedded != symbol) or not -5000 <= now-timestamp < 30000:
+    embedded = row.get('s') or (row['o'].get('s') if kind == 'forceOrder' else None)
+    if embedded is not None and embedded != symbol:
         return
     market = 'spot' if kind.startswith('spot_') else 'futures'
     plain = kind.removeprefix('spot_')
+    # Spot bookTicker and depth can lack exchange time. Use the socket's read
+    # time, not the wall clock at the end of a potentially backlogged pipe.
+    received = event.get('received', now)
+    timestamp = row.get('E', row.get('T', received))
+    quote_time = row.get('C', timestamp) if plain == 'ticker' else (
+        row.get('T', timestamp) if plain in ('bookTicker', 'aggTrade') else timestamp)
+    # Prevent seconds instead of ms, future timestamps and bools from advancing
+    # live watermarks or creating invalid day partitions.
+    if any(type(t) is not int or not 1483228800000 <= t <= now+5000 for t in (timestamp, quote_time, received)):
+        stream_quality.count(db, symbol, kind, rejected=True)
+        return
     # Keep the original 1m partition. Share one new partition across higher intervals
     # instead of creating ten small Parquet files per batch. The raw k.i is retained.
     partition = 'kline_multi' if plain.startswith('kline_') and plain != 'kline_1m' else plain
-    queue_event(db, 'websocket', market, symbol, partition, timestamp, now, row, event_identity(kind, row))
+    inserted = queue_event(db, 'websocket', market, symbol, partition, timestamp, received, row, event_identity(kind, row))
+    if now-min(timestamp, quote_time) >= 30000:
+        # Retain the exchange JSON and both timestamps. REST reconciliation
+        # owns any missing closes; stale quotes must not drive the live UI.
+        if inserted:
+            stream_quality.count(db, symbol, kind)
+        return
     prefix = 'spot:' if market == 'spot' else ''
     if plain == 'bookTicker':
-        stamp = row.get('T', row.get('E', now))
+        stamp = quote_time
         put(db, symbol, prefix+'ticker/bookTicker', stamp, dict(symbol=symbol, bidPrice=row['b'], askPrice=row['a'],
                                                                 bidQty=row['B'], askQty=row['A'], time=stamp))
     elif plain == 'depth20':
@@ -120,6 +143,8 @@ def stream_event(db, event, now):
             validate_bars([bar], WIDTH[unit], bar[6]+1)
             put(db, symbol, kind, timestamp, bar)
     elif plain == 'aggTrade':
+        if not stream_quality.trade(db, symbol, kind, row.get('a'), row['T']):
+            return
         put(db, symbol, kind, row['T'], dict(time=row['T'], id=row.get('a'), price=row['p'], quantity=row['q'],
                                              maker=bool(row.get('m')), firstId=row.get('f'), lastId=row.get('l')))
     elif plain == 'forceOrder':
@@ -146,7 +171,7 @@ def consume_batch(db, line):
         for item in payload.values() if isinstance(payload, dict) else payload:
             try:
                 stream_event(db, item, now)
-            except (IndexError, ValueError, KeyError, TypeError) as error:
+            except (IndexError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
                 logging.warning('invalid websocket item: %s', error)
 
 
@@ -163,25 +188,59 @@ def stop_stream(db, process):
             consume_batch(db, line)
     finally:
         process.stdout.close()
+        if process.stdin:
+            process.stdin.close()
         process.wait()
         watchdog.cancel()
 
 
+def follow_stream(db, process, symbols):
+    # Empty Go batches keep this loop responsive during a complete outage.
+    next_check = next_heartbeat = 0
+    for line in process.stdout:
+        consume_batch(db, line)
+        if STOP.is_set():
+            break
+        elapsed = time.monotonic()
+        if elapsed < next_check:
+            continue
+        next_check = elapsed+1
+        now = now_ms()
+        wanted = watchlist(db, now)
+        changed = set(wanted) != set(symbols)
+        if changed or elapsed >= next_heartbeat:
+            with db:
+                stream_quality.reconcile(db, wanted, now)
+            next_heartbeat = elapsed+10
+        if changed:
+            process.stdin.write(json.dumps(wanted).encode()+b'\n')
+            process.stdin.flush()
+            symbols = wanted
+
+
 def stream():
     db = database()
+    try:
+        run_stream(db)
+    finally:
+        db.close()
+
+
+def run_stream(db):
     while not STOP.is_set():
-        symbols = watchlist(db, now_ms())
-        if not symbols:
-            STOP.wait(2)
-            continue
         try:
-            process = subprocess.Popen([ROOT/'bin/stream', *symbols], stdout=subprocess.PIPE)
+            now = now_ms()
+            symbols = watchlist(db, now)
+            with db:
+                stream_quality.reconcile(db, symbols, now, restarting=True)
+            if not symbols:
+                STOP.wait(2)
+                continue
+            process = subprocess.Popen([ROOT/'bin/stream', '--watch', *symbols],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             logging.info('stream started: %s', ','.join(symbols))
             try:
-                for line in process.stdout:
-                    consume_batch(db, line)
-                    if STOP.is_set() or set(symbols) != set(watchlist(db, now_ms())):
-                        break
+                follow_stream(db, process, symbols)
             finally:
                 stop_stream(db, process)
         except Exception:
@@ -291,10 +350,17 @@ def collect_global(db, task, symbols):
         items = [{field: item[field] for field in ('title', 'code', 'releaseDate')}
                  for catalog in payload['data']['catalogs'] for item in catalog['articles']]
         put(db, '', task, now, items)
+    elif task == 'series_repair':
+        series_quality.repair_one(db, symbols, now, request, public.BASE, sample)
+    elif task == 'cleanup_spot':
+        series_quality.expire_spot(db, now)
     elif task == 'cleanup':
+        # Retire only hot caches. Bound write-lock time when an upgraded database
+        # holds months of old spot snapshots. Never touch the queue or archives.
         for name, days in (('depth', 7), ('openInterest', 90), ('market5m', 30)):
-            db.execute("""DELETE FROM series WHERE name IN ('depth','openInterest','market5m')
-                          AND name=? AND observed<?""", (name, now-days*DAY))
+            db.execute("""DELETE FROM series WHERE (symbol,name,observed) IN (
+                          SELECT symbol,name,observed FROM series WHERE name IN ('depth','openInterest','market5m')
+                          AND name=? AND observed<? ORDER BY observed LIMIT 4096)""", (name, now-days*DAY))
         db.execute('DELETE FROM watch WHERE until_ms<=?', (now,))
 
 
@@ -309,20 +375,26 @@ def collect_symbol(db, symbol, task):
         shift = width if task == 'takerlongshortRatio' else 0
         expected = boundary-shift
         start = max(expected-300*width, (previous or 0)-width)
-        count = (expected-start)//width+1
-        rows = request(public.BASE, '/futures/data/'+task, symbol=symbol, period='5m', startTime=start+shift, limit=count)
-        if not rows or any(row.get('symbol', symbol) != symbol for row in rows):
-            raise ValueError('invalid derivatives response')
+        rows = series_quality.fetch(request, public.BASE, symbol, task, start, expected)
         for row in rows:
-            if not start <= row['timestamp'] <= expected or row['timestamp'] % width:
-                raise ValueError('invalid derivatives timestamp')
             sample(db, symbol, task, row['timestamp'], row)
-        if rows[-1]['timestamp'] < expected:
+        series_quality.detect(db, symbol, task, expected, now)
+        if (not rows or rows[-1]['timestamp'] < expected) and (previous is None or previous < expected):
             db.commit()
             raise PublicationPending()
     elif task == 'fundingRate':
-        rows = request(public.BASE, '/fapi/v1/fundingRate', symbol=symbol, startTime=now-31*DAY, limit=1000)
-        if not rows or any(row['symbol'] != symbol for row in rows):
+        # Reconcile the full history daily; other polls overlap one day for
+        # corrections, extending back to the last settlement after an outage.
+        checked = db.execute("SELECT updated FROM latest WHERE symbol=? AND name='checked:fundingRate'", (symbol,)).fetchone()
+        previous = db.execute("SELECT max(observed) FROM series WHERE symbol=? AND name='fundingRate'", (symbol,)).fetchone()[0]
+        start = now-31*DAY
+        if checked and 0 <= now-checked[0] < DAY and previous:
+            start = max(start, previous-DAY)
+        rows = request(public.BASE, '/fapi/v1/fundingRate', symbol=symbol, startTime=start, limit=1000)
+        if not isinstance(rows, list) or not rows or any(
+                not isinstance(row, dict) or row.get('symbol') != symbol or type(row.get('fundingTime')) is not int
+                or not 0 < row['fundingTime'] <= now+5000 or not series_quality.valid_value(row.get('fundingRate'), signed=True)
+                for row in rows):
             raise ValueError('invalid funding response')
         info = get(db, symbol, 'fundingInfo', now, 1800000)
         hours = int(info[0]['fundingIntervalHours']) if info else 8
@@ -330,6 +402,8 @@ def collect_symbol(db, symbol, task):
             raise ValueError('waiting for funding settlement')
         for row in rows:
             sample(db, symbol, task, row['fundingTime'], row)
+        if start == now-31*DAY:
+            put(db, symbol, 'checked:fundingRate', now, now)
     elif task == 'spotInfo':
         payload = request(public.SPOT, '/api/v3/exchangeInfo', symbol=symbol)['symbols'][0]
         put(db, symbol, task, now, {key: payload[key] for key in ('symbol', 'status', 'baseAsset', 'quoteAsset')})
@@ -366,7 +440,7 @@ def execute(symbol, task, symbols):
 
 def jobs(symbols, now):
     for task, seconds in [('clock', 30), ('exchangeInfo', 600), ('fundingInfo', 300), ('market', 300),
-                          ('announcements', 300), ('cleanup', 3600)]:
+                          ('announcements', 300), ('cleanup', 300), ('cleanup_spot', 300), ('series_repair', 15)]:
         yield '', task, now+seconds*1000
     for symbol in symbols:
         yield symbol, 'openInterest', now+(7000 if symbol in CORE else 8000)
@@ -390,6 +464,8 @@ def serve():
     stream_thread.start()
     archive_thread.start()
     compact_thread.start()
+    threading.Thread(target=operations.run, args=(STOP,), daemon=True, name='integrity').start()
+    threading.Thread(target=backup.run, args=(STOP,), daemon=True, name='backup').start()
     next_run, active, failures, waiting = {}, {}, {}, set()
     previous = ()
     with ThreadPoolExecutor(max_workers=6) as workers:
@@ -436,6 +512,7 @@ def serve():
                                                    waiting=[':'.join(key) for key in sorted(waiting) if key[0] in symbols],
                                                    queued=len(active), restBackoff=max(0, int(BACKOFF-time.monotonic()))))
             STOP.wait(1)
+    stream_thread.join(timeout=10)
     compact_thread.join(timeout=5)
     archive_thread.join(timeout=5)
 

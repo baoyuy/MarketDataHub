@@ -151,6 +151,7 @@ def _archive_once(db, root, limit):
                 (path,day,market,kind,first_id,last_id,rows,bytes,checksum,created_ms)
                 VALUES(?,?,?,?,?,?,?,?,?,?)''', (*part, created))
             archive_metrics.record(db, part[0], profile)
+            archive_metrics.intake(db, created, part[2], part[3], part[6], part[7], profile)
         removed = db.execute('DELETE FROM raw_events WHERE id BETWEEN ? AND ?', (rows[0][0], rows[-1][0]))
         if removed.rowcount != len(rows):
             raise RuntimeError('归档队列已变化，取消本批登记')

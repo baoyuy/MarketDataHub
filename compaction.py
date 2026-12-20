@@ -262,6 +262,9 @@ def run(stop):
                 worked = enabled and compact_once(db, DATA, sweep)
                 state = 'working' if worked else 'idle' if enabled else 'disabled'
                 failure = None
+            except BlockingIOError:
+                # A backup can pin the active files with a shared maintenance lock.
+                state, worked, failure = 'waiting', False, None
             except Exception as error:
                 logging.exception('archive compaction failed')
                 failure = str(error)[:500] or type(error).__name__

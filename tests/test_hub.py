@@ -149,7 +149,8 @@ class HubTests(unittest.TestCase):
 
     def test_derivative_windows_use_exchange_timestamp_conventions(self):
         for name, offset in [('takerlongshortRatio', STEP), ('openInterestHist', 0)]:
-            rows = [dict(timestamp=END-offset-index*STEP, symbol=SYMBOL) for index in (2, 1, 0)]
+            rows = [dict(timestamp=END-offset-index*STEP, symbol=SYMBOL, buySellRatio='1', sumOpenInterest='100')
+                    for index in (2, 1, 0)]
             storage.sample(self.db, SYMBOL, name, rows[1]['timestamp'], rows[1])
             with patch.object(collector, 'now_ms', return_value=NOW), patch.object(collector, 'request', return_value=rows) as fetch:
                 collector.collect_symbol(self.db, SYMBOL, name)
@@ -158,7 +159,7 @@ class HubTests(unittest.TestCase):
             self.assertEqual(storage.recent_series(self.db, SYMBOL, name, 3), rows)
 
     def test_statistics_delay_keeps_latest_published_values(self):
-        row = dict(timestamp=END-STEP, symbol=SYMBOL)
+        row = dict(timestamp=END-STEP, symbol=SYMBOL, sumOpenInterest='100')
         with patch.object(collector, 'now_ms', return_value=NOW), patch.object(collector, 'request', return_value=[row]), \
                 self.assertRaises(collector.PublicationPending):
             collector.collect_symbol(self.db, SYMBOL, 'openInterestHist')

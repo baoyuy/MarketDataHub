@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import archive_metrics
+import series_quality
+import stream_quality
 
 
 ROOT = Path(__file__).resolve().parent
@@ -111,6 +113,9 @@ def database(path=None, initialize=False):
                 bytes INTEGER NOT NULL, updated INTEGER NOT NULL);
         ''')
         archive_metrics.initialize(connection)
+        series_quality.initialize(connection)
+        stream_quality.initialize(connection)
+        archive_metrics.initialize_intake(connection)
         if connection.execute("SELECT value FROM settings WHERE key='watch_seeded'").fetchone() is None:
             stamp = now_ms()
             connection.executemany('INSERT OR IGNORE INTO watch_config VALUES(?,?,?)',
@@ -191,9 +196,27 @@ def get(db, symbol, name, now, ttl):
 
 
 def sample(db, symbol, name, timestamp, payload):
-    db.execute('INSERT OR IGNORE INTO series VALUES(?,?,?,?)', (symbol, name, timestamp, encode(payload)))
+    key = symbol, name, timestamp
+    encoded = encode(payload)
+    inserted = db.execute('INSERT OR IGNORE INTO series VALUES(?,?,?,?)', (*key, encoded)).rowcount
+    received = now_ms()
+    if not inserted:
+        # These are derived buckets, not corrections. The raw depth stream is
+        # independently archived by stream_event even when this bucket exists.
+        if name in ('depth', 'spot:depth', 'market5m'):
+            return
+        old = db.execute('SELECT payload FROM series WHERE symbol=? AND name=? AND observed=?', key).fetchone()[0]
+        if old == encoded or json.loads(old) == payload:
+            return
+        # Preserve the transition even for A -> B -> A within one queue batch.
+        revision = db.execute('''INSERT INTO series_revisions(symbol,name,observed,received,previous,payload)
+                                 VALUES(?,?,?,?,?,?)''', (*key, received, old, encoded)).lastrowid
+        db.execute('UPDATE series SET payload=? WHERE symbol=? AND name=? AND observed=?', (encoded, *key))
+        event_key = f'{content_key(timestamp, payload)}:r{revision}'
+    else:
+        event_key = content_key(timestamp, payload)
     market = 'spot' if name.startswith('spot:') else 'futures'
-    queue_event(db, 'series', market, symbol, name, timestamp, now_ms(), payload, content_key(timestamp, payload))
+    queue_event(db, 'series', market, symbol, name, timestamp, received, payload, event_key)
 
 
 def save_bars(db, symbol, frame, bars, now):

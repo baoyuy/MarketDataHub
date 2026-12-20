@@ -21,6 +21,7 @@ import admin
 import archive_metrics
 import history
 import insights
+import operations
 import research
 import releases
 from storage import (MAX_WATCH, WIDTH, add_watch, archive_status, configured_watchlist,
@@ -36,7 +37,7 @@ FRAMES = (*WIDTH, 'spot_1m', 'spot_5m')
 CHARTS = ROOT/'node_modules/lightweight-charts'
 STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates.js', 'mark.svg',
           'terminal.css', 'research.js', 'technicals.css', 'technicals.js', 'history.css',
-          'history.js', 'monitor.js', 'monitor.css'}
+          'history.js', 'monitor.js', 'monitor.css', 'integrity.js'}
 LOGIN_FILES = {'/login': 'login.html', '/login.css': 'login.css', '/login.js': 'login.js'}
 HOST = re.compile(r'([a-z0-9.-]{1,253}|\[::1\])(?::[0-9]{1,5})?')
 UPDATE_SOCKET = '/run/mdh-updater/control.sock'
@@ -352,9 +353,10 @@ def overview(data=DEFAULT_DATA, now=None, include_coverage=False):
         if isinstance(archive_heartbeat, dict):
             archive.update(lastBatchRows=archive_heartbeat.get('lastBatchRows', 0),
                            error=archive_heartbeat.get('error'), ageSec=age_seconds(archive_time, now))
-        if include_coverage and db is not None:
-            archive['storage'] = archive_metrics.details(db, data, now)
+        if db is not None:
             _, archive['compaction'] = latest_row(db, '', 'compaction')
+            if include_coverage:
+                archive['storage'] = archive_metrics.details(db, data, now)
         configured = configured_watchlist(db) if db is not None else []
         return {
             'generatedAt': now,
@@ -362,6 +364,7 @@ def overview(data=DEFAULT_DATA, now=None, include_coverage=False):
             'database': {'available': db is not None,
                          'sizeMiB': round(database_path.stat().st_size/1048576, 2) if database_path.exists() else 0},
             'archive': archive,
+            'integrity': operations.summary(db, data, now, archive, include_coverage),
             'quality': insights.quality(db, now) if include_coverage else [],
             'watchlist': {'symbols': configured, 'limit': MAX_WATCH},
             'services': services,

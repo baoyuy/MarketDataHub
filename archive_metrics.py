@@ -117,25 +117,33 @@ def _day(ms):
     return datetime.fromtimestamp(ms/1000, timezone.utc).strftime('%Y-%m-%d')
 
 
-def details(db, data, now):
-    """Read aggregate tables only. Capacity is an estimate based on active event days."""
-    result = dict(days=[], kinds=[], symbols=[], profiledRows=0, keyedRows=0, duplicateRows=0,
-                  dailyBytes=None, remainingDays=None, freeBytes=None, totalBytes=None, warning=None)
+def initialize_intake(db):
+    # Account only for newly committed writer batches. Compaction never touches
+    # this independent log, even when a late batch belongs to an older event day.
+    with db:
+        db.execute('''CREATE TABLE IF NOT EXISTS archive_intake(
+            day TEXT,market TEXT,kind TEXT,symbol TEXT,rows INTEGER,bytes INTEGER,
+            PRIMARY KEY(day,market,kind,symbol)) WITHOUT ROWID''')
+        db.execute('''CREATE TABLE IF NOT EXISTS integrity_days(
+            day TEXT PRIMARY KEY, generated INTEGER NOT NULL, payload TEXT NOT NULL) WITHOUT ROWID''')
+
+
+def intake(db, created, market, kind, rows, size, profile):
+    if profile is None:
+        return
+    day = _day(created)
+    batch, offset = [], 0
+    for symbol, count in sorted(profile[0].items()):
+        batch.append((day, market, kind, symbol, count, (offset+count)*size//rows-offset*size//rows))
+        offset += count
+    db.executemany('''INSERT INTO archive_intake VALUES (?,?,?,?,?,?)
+        ON CONFLICT(day,market,kind,symbol) DO UPDATE SET rows=rows+excluded.rows,bytes=bytes+excluded.bytes''', batch)
+
+
+def capacity(db, data, now):
+    result = dict(dailyBytes=None, remainingDays=None, freeBytes=None, totalBytes=None, warning=None)
     if db is not None and _ready(db):
-        first, profiled, keyed, duplicates = db.execute(
-            'SELECT first_ms,profiled,keyed,duplicates FROM archive_totals').fetchone()
-        result.update(profiledRows=profiled, keyedRows=keyed, duplicateRows=duplicates)
-        result['days'] = [dict(day=day, rows=rows, bytes=size, parts=parts)
-                          for day, rows, size, parts in db.execute('''SELECT day,sum(rows),sum(bytes),sum(parts)
-                            FROM archive_counts GROUP BY day ORDER BY day DESC LIMIT 7''')]
-        result['kinds'] = [dict(market=market, kind=kind, rows=rows, bytes=size)
-                           for market, kind, rows, size in db.execute('''SELECT market,kind,sum(rows),sum(bytes)
-                            FROM archive_counts GROUP BY market,kind ORDER BY sum(bytes) DESC,market,kind''')]
-        result['symbols'] = [dict(symbol=symbol, rows=rows, bytes=size)
-                             for symbol, rows, size in db.execute('''SELECT symbol,rows,bytes FROM archive_symbols
-                                WHERE rows>0 ORDER BY bytes DESC,symbol''')]
-        # Ignore old historical backfills and rewrites; allow the first partial day
-        # to be representative after an hour, rather than extrapolating a few seconds.
+        first = db.execute('SELECT first_ms FROM archive_totals').fetchone()[0]
         if first is not None and now-first >= DAY//24:
             start = max(first, now//DAY*DAY-6*DAY)
             used = db.execute('SELECT sum(bytes) FROM archive_counts WHERE day BETWEEN ? AND ?',
@@ -154,4 +162,25 @@ def details(db, data, now):
         result['warning'] = '磁盘可用空间低于 10% 或 1 GiB，请及时扩容'
     elif result['remainingDays'] is not None and result['remainingDays'] < 7:
         result['warning'] = '预计归档空间不足 7 天，请及时扩容'
+    return result
+
+
+def details(db, data, now):
+    """Read aggregate tables only. Capacity is an estimate based on active event days."""
+    result = dict(days=[], kinds=[], symbols=[], profiledRows=0, keyedRows=0, duplicateRows=0,
+                  dailyBytes=None, remainingDays=None, freeBytes=None, totalBytes=None, warning=None)
+    if db is not None and _ready(db):
+        profiled, keyed, duplicates = db.execute(
+            'SELECT profiled,keyed,duplicates FROM archive_totals').fetchone()
+        result.update(profiledRows=profiled, keyedRows=keyed, duplicateRows=duplicates)
+        result['days'] = [dict(day=day, rows=rows, bytes=size, parts=parts)
+                          for day, rows, size, parts in db.execute('''SELECT day,sum(rows),sum(bytes),sum(parts)
+                            FROM archive_counts GROUP BY day ORDER BY day DESC LIMIT 7''')]
+        result['kinds'] = [dict(market=market, kind=kind, rows=rows, bytes=size)
+                           for market, kind, rows, size in db.execute('''SELECT market,kind,sum(rows),sum(bytes)
+                            FROM archive_counts GROUP BY market,kind ORDER BY sum(bytes) DESC,market,kind''')]
+        result['symbols'] = [dict(symbol=symbol, rows=rows, bytes=size)
+                             for symbol, rows, size in db.execute('''SELECT symbol,rows,bytes FROM archive_symbols
+                                WHERE rows>0 ORDER BY bytes DESC,symbol''')]
+    result.update(capacity(db, data, now))
     return result

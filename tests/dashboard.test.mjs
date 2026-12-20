@@ -512,6 +512,29 @@ test('archive: disk warnings, merge counters, scoped profiles and usage views', 
   assert.deepEqual(errors, []);
 });
 
+test('integrity: global warning survives navigation and audits stay readable on mobile', async (context) => {
+  const {page, url} = await dashboard(context);
+  const now = Date.now();
+  const integrity = { warnings: ['归档队列积压'], updated: now, backup: {state:'verified', lastSuccess:now},
+    series: {missing:1, recent:[{symbol:'BTCUSDT', name:'openInterestHist', start:now, end:now, count:1, attempts:2, state:'pending'}]},
+    streams: {recent:[{symbol:'BTCUSDT', channel:'spot:market', start:now, end:null, reason:'连接中断'}]},
+    days:[{day:'2026-12-01', generated:now, rows:[{symbol:'BTCUSDT', name:'1m', count:3, holes:2, first:now-300000, last:now}]}],
+    intake:[{day:'2026-12-01', by:'kind', name:'spot:depth', rows:12, bytes:1024}] };
+  await page.route('**/api/overview*', async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, json:{...await response.json(), integrity}});
+  });
+  await page.setViewportSize({width:320,height:800});
+  await page.goto(url+'/#radar');
+  await page.locator('#ops-notice').click();
+  await page.locator('#audit-table').getByText('待回补').waitFor();
+  for (const [mode,label] of [['streams','尚未恢复'],['day','1m'],['kind','spot:depth']]) {
+    await page.locator(`[data-mode="${mode}"]`).click();
+    await page.locator('#audit-table').getByText(label).waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+});
+
 test('versions: local and offline checks do not claim current or offer privileged actions', { timeout: 15000 }, async (context) => {
   const { page, url } = await dashboard(context);
   const data = await (await page.request.get(`${url}/api/version`)).json();

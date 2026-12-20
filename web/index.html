@@ -17,6 +17,7 @@
   <script src="/chart.js" defer></script>
   <script src="/research.js" defer></script>
   <script src="/monitor.js" defer></script>
+  <script src="/integrity.js" defer></script>
   <script src="/history.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/updates.js" defer></script>
@@ -80,6 +81,7 @@
   </header>
   <main class="container">
     <p id="error" role="alert" hidden></p>
+    <a id="ops-notice" class="storage-alert" role="status" href="#system" hidden></a>
     <section id="empty" class="panel empty-state" aria-live="polite">
       <i data-icon="pulse"></i><h1 id="empty-title">正在读取行情</h1><p id="empty-note">正在检查本地行情和预测台账</p>
       <a class="link" href="#system">查看系统状态 <i data-icon="arrow"></i></a>
@@ -202,6 +204,7 @@
     <section id="system" hidden>
       <div id="storage-alert" class="storage-alert" role="status" hidden></div>
       <div class="health" id="health"></div>
+      <article class="panel" id="integrity" hidden></article>
       <div id="quality"></div>
       <div class="system-grid">
         <article class="panel watch-admin">
@@ -211,7 +214,7 @@
             <button class="primary-button" type="submit">永久关注</button>
           </form>
           <div id="watch-config" class="watch-config"></div>
-          <p class="note">保存后采集器会自动重连并开始采集，无需重启容器。</p>
+          <p class="note">保存后采集器会自动调整订阅，无需重启容器。</p>
         </article>
         <article class="panel archive-card">
           <div class="panel-heading"><h1><i data-icon="database"></i>每日研究归档</h1><span class="tag">Parquet · ZSTD</span></div>
@@ -259,6 +262,8 @@
             <div><dt>总容量</dt><dd id="disk-total">—</dd></div>
             <div><dt>日增量估算</dt><dd id="disk-growth">—</dd></div>
             <div><dt>预计可用</dt><dd id="disk-days">—</dd></div>
+            <div><dt>30 天预计新增</dt><dd id="disk-30">—</dd></div>
+            <div><dt>90 天预计新增</dt><dd id="disk-90">—</dd></div>
           </dl>
           <p class="note">按近 7 个 UTC 事件日的归档量估算，观察不足 1 小时暂不推算。其他文件也会占用磁盘。</p>
           <dl class="archive-stats" id="profile">

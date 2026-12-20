@@ -10,6 +10,10 @@
 !bridge.py
 !archive.py
 !archive_metrics.py
+!backup.py
+!operations.py
+!series_quality.py
+!stream_quality.py
 !compaction.py
 !collector.py
 !container_health.py
