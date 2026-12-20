@@ -18,6 +18,9 @@
 !archive_metrics.py
 !backup.py
 !ingress.py
+!quality.py
+!official.py
+!trade_repair.py
 !operations.py
 !series_quality.py
 !stream_quality.py

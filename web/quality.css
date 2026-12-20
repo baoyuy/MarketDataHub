@@ -1,0 +1,77 @@
+#quality-center { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--gap) }
+#quality-center :is(.desk-controls,.panel-heading) { flex-wrap:wrap; gap:8px 12px }
+#quality-center .panel-heading { padding-block:12px }
+#qc-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); padding-block:16px;
+  background:linear-gradient(110deg,color-mix(in srgb,var(--accent) 6%,var(--panel)),var(--panel) 50%) }
+#qc-stats div { padding-inline:var(--pad) }
+#qc-stats div + div { border-left:1px solid var(--line) }
+#qc-stats dt { white-space:normal }
+#qc-stats dd { margin-top:4px; font-size:clamp(19px,1.7vw,28px); font-weight:620; line-height:1.25; letter-spacing:-.03em }
+#qc-message { position:sticky; top:8px; z-index:2; border-inline-start:2px solid; padding:9px 12px;
+  background:var(--panel); overflow-wrap:anywhere; box-shadow:0 4px 12px #0002 }
+#quality-center .qc-panels { display:grid; grid-template-columns:minmax(0,2fr) minmax(320px,1fr); gap:var(--gap) }
+#quality-center :is(.qc-actions,.qc-legend) { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px }
+#quality-center .qc-legend { font-size:12px; color:var(--muted) }
+#quality-center .qc-legend span::before { content:''; display:inline-block; width:7px; height:7px; border-radius:2px; margin-right:5px; background:currentColor }
+#qc-filters, #qc-calendar, #qc-form .qc-fields { display:grid; padding-inline:var(--pad); gap:8px }
+#qc-filters { grid-template-columns:minmax(0,1fr) minmax(0,.75fr) minmax(0,1fr) }
+#quality-center :is(select,input) { appearance:auto; height:36px; background:var(--bg); border:1px solid var(--line);
+  font:inherit; font-size:13px; color:var(--text); border-radius:7px; min-width:0; padding-inline:9px; cursor:pointer }
+#qc-calendar { grid-template-columns:repeat(10,minmax(0,1fr)); margin-top:14px; gap:5px }
+#qc-calendar button { position:relative; display:grid; min-width:0; gap:2px; padding:7px 0; border-radius:6px; font-size:12px;
+  background:color-mix(in srgb,currentColor 10%,var(--panel)); border:1px solid color-mix(in srgb,currentColor 12%,transparent) }
+#qc-calendar time { font-size:11px; color:var(--secondary) }
+#qc-calendar strong { font-size:clamp(10px,.85vw,12px); font-weight:600; letter-spacing:-.02em }
+#qc-calendar button:hover { background:color-mix(in srgb,currentColor 18%,var(--panel)) }
+#qc-calendar button[aria-pressed=true] { border-color:var(--text) }
+#qc-calendar button[aria-pressed=true]::after { content:''; position:absolute; left:35%; bottom:-1px; width:30%; height:3px; background:var(--text); border-radius:2px }
+#qc-form { display:flex; flex-direction:column }
+#qc-form .qc-fields { grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 10px; flex:1; align-content:center }
+#qc-form label { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; font-size:12px; color:var(--secondary) }
+#qc-form :is(input,select) { width:100%; height:40px }
+#qc-form label:last-of-type { grid-column:1/-1 }
+#qc-verify { grid-column:1/-1; color:var(--bg) }
+#quality-center button:disabled { opacity:.55 }
+#qc-audit, #qc-trades button { padding:8px 12px; color:var(--accent); background:var(--tint); font-size:13px }
+#quality-center .table-wrap { max-height:400px; scrollbar-width:thin }
+#quality-center :is(th,td) { padding:12px clamp(10px,1.25vw,20px) }
+#quality-center th { position:sticky; top:0; background:var(--elevated); z-index:1 }
+#quality-center td small { display:block; font-size:11px; white-space:normal; color:var(--secondary); max-width:220px; margin:4px 0 0 auto; overflow-wrap:anywhere }
+#quality-center .table-wrap + .note { border-top:1px solid var(--rule) }
+#quality-center .qc-progress { display:inline-flex; align-items:center; justify-content:space-between; width:clamp(116px,13vw,190px); gap:8px }
+#quality-center progress { width:48%; height:5px; border:0; border-radius:8px; overflow:hidden; background:var(--line); accent-color:currentColor }
+#quality-center progress::-webkit-progress-bar { background:var(--line) }
+#quality-center progress::-webkit-progress-value { background:currentColor }
+#quality-center progress::-moz-progress-bar { background:currentColor }
+@media(max-width:1040px) {
+  #quality-center .qc-panels { grid-template-columns:minmax(0,1fr) }
+  #qc-form .qc-fields { grid-template-columns:repeat(4,minmax(0,1fr)); align-items:end }
+  #qc-form label:last-of-type, #qc-verify { grid-column:auto }
+}
+@media(max-width:760px) {
+  #qc-calendar { grid-template-columns:repeat(5,minmax(0,1fr)) }
+  #qc-stats { grid-template-columns:repeat(2,minmax(0,1fr)); row-gap:16px }
+  #qc-stats div:nth-child(3) { border-left:none }
+  #qc-form .qc-fields { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #quality-center :is(table,tbody) { display:block; white-space:normal }
+  #quality-center thead { display:none }
+  #quality-center .table-wrap { max-height:470px }
+  #quality-center tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start;
+    gap:9px 10px; border-top:1px solid var(--line); padding:14px var(--pad) }
+  #quality-center td { text-align:left; padding:0; border:0; overflow-wrap:anywhere }
+  #quality-center td::before { content:attr(data-label); display:block; color:var(--muted); font-size:11px; margin-bottom:1px }
+  #quality-center td:nth-child(even) { text-align:right }
+  #quality-center td small { margin-inline:0; max-width:none }
+  #quality-center .qc-progress { width:min(100%,160px); font-size:12px; gap:4px }
+  #quality-center .qc-progress progress { min-width:0 }
+  #quality-center tr:has(td:nth-child(7):last-child) td:last-child { grid-column:1/-1; display:flex; justify-content:space-between; align-items:center; color:var(--secondary); font-size:12px }
+}
+@media(max-width:530px) {
+  #qc-filters { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #qc-source { grid-column:1/-1 }
+  #quality-center .qc-actions { flex:1 0 100%; justify-content:space-between }
+  #quality-center :is(select,input) { padding-inline:5px; font-size:12px }
+  #qc-calendar strong { letter-spacing:-.045em }
+  #qc-audit { font-size:12px; padding:9px 7px }
+  #qc-verify, #qc-form label:last-of-type { grid-column:1/-1 }
+}

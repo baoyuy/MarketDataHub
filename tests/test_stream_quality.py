@@ -18,7 +18,7 @@ BTC, ETH = 'BTCUSDT', 'ETHUSDT'
 
 def trade(stamp, identity=1, market='futures'):
     return dict(symbol=BTC, kind='aggTrade' if market == 'futures' else 'spot_aggTrade',
-                data=dict(E=stamp, T=stamp, a=identity, s=BTC, p='10', q='1'))
+                data=dict(E=stamp, T=stamp, a=identity, s=BTC, p='10', q='1', m=False))
 
 
 class StreamQualityTests(unittest.TestCase):

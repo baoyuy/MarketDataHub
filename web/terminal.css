@@ -96,22 +96,24 @@ nav a i svg { width:16px; height:16px }
   nav a { font-size:11px }
 }
 
-/* Keep all eight destinations visible, including on a 320px screen. */
+/* Keep all nine destinations visible, including on a 320px screen. */
 @media (min-width:566px) { nav { padding-inline-end:9px } }
-@media (min-width:981px) and (max-width:1440px) {
+@media (min-width:981px) and (max-width:1620px) {
   .bar-content { gap:clamp(14px,1.65vw,23px) }
   nav { gap:clamp(12px,1.5vw,22px) }
   nav a i { display:none }
 }
-@media (min-width:981px) and (max-width:1100px) {
+@media (min-width:981px) and (max-width:1250px) {
   nav a { font-size:13px }
-  nav { gap:12px }
+  nav { gap:9px }
+  .bar-content { gap:12px }
+  .actions time { display:none }
 }
-@media (max-width:810px) {
+@media (max-width:920px) {
   nav a i { display:none }
 }
 @media (max-width:565px) {
-  nav { display:grid; grid-template-columns:repeat(4,1fr); height:auto; margin:10px 0 8px; gap:3px }
+  nav { display:grid; grid-template-columns:repeat(3,1fr); height:auto; margin:10px 0 8px; gap:3px }
   nav a { height:35px; justify-content:center; border-radius:6px; font-size:13px }
   nav a[aria-current] { background:var(--tint) }
   nav a[aria-current]::after { display:none }

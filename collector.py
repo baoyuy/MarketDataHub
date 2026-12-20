@@ -18,6 +18,8 @@ import archive
 import backup
 import ingress
 import operations
+import quality
+import trade_repair
 import compaction
 import series_quality
 import stream_quality
@@ -93,7 +95,13 @@ def stream_event(db, event, now):
     # Keep the original 1m partition. Share one new partition across higher intervals
     # instead of creating ten small Parquet files per batch. The raw k.i is retained.
     partition = 'kline_multi' if plain.startswith('kline_') and plain != 'kline_1m' else plain
+    if plain == 'aggTrade' and not trade_repair.valid_print(row):
+        stream_quality.count(db, symbol, kind, rejected=True)
+        queue_event(db, 'websocket', market, symbol, 'aggTrade_invalid', timestamp, received, row)
+        return
     inserted = queue_event(db, 'websocket', market, symbol, partition, timestamp, received, row, event_identity(kind, row))
+    if plain == 'aggTrade':
+        trade_repair.observe(db, symbol, market, row.get('a'), row.get('T'))
     if now-min(timestamp, quote_time) >= 30000:
         # Retain the exchange JSON and both timestamps. REST reconciliation
         # owns any missing closes; stale quotes must not drive the live UI.
@@ -234,6 +242,7 @@ def _follow(db, process, symbols, spool):
         if changed or elapsed >= next_heartbeat:
             with db:
                 stream_quality.reconcile(db, wanted, now)
+                quality.windows(db, wanted, now)
             next_heartbeat = elapsed+10
         if changed:
             process.stdin.write(json.dumps(wanted).encode()+b'\n')
@@ -265,6 +274,7 @@ def _supervise(db, spool):
             symbols = watchlist(db, now)
             with db:
                 stream_quality.reconcile(db, symbols, now, restarting=True)
+                quality.windows(db, symbols, now)
             if not symbols:
                 STOP.wait(2)
                 continue
@@ -502,6 +512,8 @@ def serve():
     archive_thread.start()
     compact_thread.start()
     threading.Thread(target=operations.run, args=(STOP,), daemon=True, name='integrity').start()
+    threading.Thread(target=quality.run, args=(STOP, request), daemon=True, name='quality').start()
+    threading.Thread(target=quality.run, args=(STOP, request, True), daemon=True, name='recent-trades').start()
     threading.Thread(target=backup.run, args=(STOP,), daemon=True, name='backup').start()
     threading.Thread(target=alerts.run, args=(STOP,), daemon=True, name='alerts').start()
     next_run, active, failures, waiting = {}, {}, {}, set()

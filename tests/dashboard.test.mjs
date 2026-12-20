@@ -832,6 +832,40 @@ async function fitDesk(page, selector) {
   }
 }
 
+test('quality center: actual audit, manual queue, dates, mobile and guest restrictions', {timeout:25000}, async context => {
+  const {page,url,directory} = await dashboard(context);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const guest = await request.newContext({ baseURL:url });
+  context.after(() => guest.dispose());
+  assert.equal((await guest.get('/api/quality')).status(),401);
+  await execFileAsync('python3',['-B','-c',`
+from pathlib import Path
+import storage,quality,sys
+db=storage.database(Path(sys.argv[1])/'market.sqlite3',initialize=True)
+now=storage.now_ms()
+t=(now//storage.DAY-1)*storage.DAY
+with db:
+    storage.put(db,'BTCUSDT','exchangeInfo',t,[dict(status='TRADING')])
+    quality.windows(db,['BTCUSDT'],t)
+quality.audit(db,storage.event_day(t),now)
+db.close()
+`,directory]);
+  await page.goto(`${url}/#quality`);
+  await page.locator('#qc-calendar button').first().waitFor();
+  assert.equal(await page.locator('#qc-calendar button').count(),30);
+  await page.locator('#qc-symbol').selectOption('BTCUSDT');
+  assert.match(await page.locator('#qc-coverage').textContent(),/1,440/);
+  assert.match(await page.locator('#qc-coverage').textContent(),/无依据/);
+  await page.locator('#qc-verify').click();
+  await page.getByText('待处理',{exact:true}).waitFor();
+  assert.equal(await page.locator('#qc-symbol').inputValue(),'BTCUSDT');
+  await page.locator('#qc-audit').click();
+  await page.getByText(/覆盖重算已提交/).waitFor();
+  await fitDesk(page,'#quality-center');
+  assert.deepEqual(errors,[]);
+});
+
 test('forecast performance: scoped statistics, actual version labels and a blind replay until the locked expiry',
   {timeout:30000}, async context => {
     const {page,url,directory} = await dashboard(context);

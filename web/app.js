@@ -593,7 +593,7 @@ function receiveCandles(payload, streamed = false) {
   renderCandles();
 }
 
-const independentPages = ['system', 'history', 'radar', 'alerts'];
+const independentPages = ['system', 'history', 'radar', 'alerts', 'quality'];
 const pages = ['market', 'forecasts', 'lab', 'workstation', ...independentPages];
 
 function view() {
@@ -629,7 +629,7 @@ function navigate() {
 function updateVisibility() {
   const independent = independentPages.includes(state.view);
   const enabled = Boolean(state.symbol) || independent;
-  for (const key of pages) byId(key).hidden = !enabled || state.view !== key;
+  for (const key of pages) byId(key === 'quality' ? 'quality-center' : key).hidden = !enabled || state.view !== key;
   byId('research').hidden = !enabled || !studies.includes(state.view);
   byId('forecast-nav').hidden = !enabled || !['lab', 'forecasts'].includes(state.view);
   byId('ticker').hidden = !state.symbol || independent;
@@ -710,6 +710,10 @@ async function refresh(enter = false) {
       byId('empty-title').textContent = '等待首批行情';
       byId('empty-note').textContent = '采集器写入行情或挂载本地快照后，页面会自动更新。';
       if (state.view === 'system') renderSystem(overview);
+      if (state.view === 'quality') {
+        const quality = await request('/api/quality', controller.signal);
+        if (controller === activeRequest) QualityDesk.render(quality);
+      }
       if (state.view === 'alerts') await AlertDesk.open(controller.signal);
       if (state.view === 'history' && (enter || !byId('history-form'))) HistoryDesk.open(state.symbol);
       if (state.view === 'radar') {
