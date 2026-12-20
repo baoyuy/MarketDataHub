@@ -22,7 +22,9 @@ import alerts
 import archive_metrics
 import history
 import insights
+import lab
 import operations
+import replay
 import research
 import releases
 import workstation
@@ -40,7 +42,7 @@ CHARTS = ROOT/'node_modules/lightweight-charts'
 STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates.js', 'mark.svg',
           'terminal.css', 'research.js', 'technicals.css', 'technicals.js', 'history.css',
           'history.js', 'monitor.js', 'monitor.css', 'integrity.js', 'workstation.js', 'workstation.css',
-          'alerts.js', 'alerts.css'}
+          'alerts.js', 'alerts.css', 'replay.js', 'replay.css', 'lab.js', 'lab.css', 'performance.css'}
 LOGIN_FILES = {'/login': 'login.html', '/login.css': 'login.css', '/login.js': 'login.js'}
 HOST = re.compile(r'([a-z0-9.-]{1,253}|\[::1\])(?::[0-9]{1,5})?')
 UPDATE_SOCKET = '/run/mdh-updater/control.sock'
@@ -587,7 +589,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 coverage_requested = parse_qs(request.query).get('coverage') == ['1']
                 return self.send_json(overview(self.data_dir, include_coverage=coverage_requested))
             if request.path in ('/api/history', '/api/radar', '/api/research', '/api/review',
-                                '/api/workstation', '/api/alerts'):
+                                '/api/workstation', '/api/alerts', '/api/replay', '/api/lab'):
                 return self.analysis_route(request)
             if request.path == '/api/watchlist':
                 db = open_database(self.data_dir)
@@ -631,14 +633,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             symbol = args.get('symbol', '')
             if path == '/api/review':
-                if not SYMBOL.fullmatch(symbol) or set(args)-{'symbol', 'unit'}:
+                days, minimum = args.get('days', '0'), args.get('minimum', '0')
+                if (not SYMBOL.fullmatch(symbol) or set(args)-{'symbol', 'unit', 'days', 'minimum'}
+                        or not re.fullmatch(r'\d{1,3}', days, re.ASCII) or not re.fullmatch(r'\d{1,2}', minimum, re.ASCII)):
                     raise ValueError
-                return self.send_json(insights.review(self.data_dir/'klines'/symbol, now, args.get('unit', '1h')))
+                return self.send_json(insights.review(self.data_dir/'klines'/symbol, now, args.get('unit', '1h'),
+                                                      int(days), int(minimum)))
             db = open_database(self.data_dir)
             try:
-                if path == '/api/history':
+                if path in ('/api/history', '/api/replay', '/api/lab'):
                     try:
-                        result = history.query(db, self.data_dir, args, now)
+                        if path == '/api/lab':
+                            result = lab.query(db, args, now)
+                        elif path == '/api/replay':
+                            result = replay.query(db, self.data_dir, args, now)
+                        else:
+                            result = history.query(db, self.data_dir, args, now)
                     except ValueError as error:
                         # Only relay deliberately authored validation messages.
                         message = str(error) if str(error).endswith('。') else '历史查询失败，请检查参数或数据。'

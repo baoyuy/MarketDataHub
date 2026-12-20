@@ -6,6 +6,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import insights
+import performance
+import json
 import storage
 from test_futures_analysis import END, NOW, STEP, SYMBOL, candles, sample
 import analyze
@@ -176,6 +178,47 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(incomplete['points'])
         with self.assertRaises(ValueError):
             insights.review(self.folder, now, '1d')
+
+    def test_review_filters_and_comparison_keep_original_ledger_untouched(self):
+        start = self.MONDAY+1
+        now = start+2*storage.DAY
+        for i, (ts, hit) in enumerate([(start-9*storage.DAY, False),(start, True),
+                                       (start+12*STEP, False), (self.MONDAY+13*STEP, True)]):
+            self.issue(ts, hit)
+            path = self.folder/'predictions'/f'{ts:015d}.json'
+            row = json.loads(path.read_text())
+            row['version'] = 'v1' if i < 2 else 'v2'
+            row['horizons']['1h']['confidence'] = 45 if i == 2 else 63
+            storage.atomic_json(path, row)
+        before = [p.read_bytes() for p in sorted(self.folder.rglob('*.json'))]
+        result = insights.review(self.folder, now, '1h', days=7)
+        stats = result['performance']
+        self.assertEqual(stats['all'], dict(total=3, correct=2, wrong=1, accuracyPct=66.67))
+        self.assertEqual((stats['independent']['total'],stats['independent']['correct']), (2, 2))
+        self.assertEqual(stats['independent']['interval'], [34.24,100])
+        self.assertEqual([v['version'] for v in stats['versions']], ['v1','v2'])
+        self.assertEqual(stats['versions'][1]['all']['total'], 2)
+        self.assertEqual(stats['versions'][1]['disjoint']['total'], 1)
+        self.assertEqual(stats['calibration']['60-69']['total'], 2)
+        self.assertEqual(stats['recent']['10']['total'], 3)
+        self.assertEqual(stats['streak'], 1)
+        limited = insights.review(self.folder, now, '1h', days=7, minimum=50)
+        self.assertEqual(limited['points'][-1]['accuracy'], 100)
+        self.assertFalse(limited['errors'])
+        self.assertIsNone(insights.review(self.folder,now,'4h')['performance']['plans'])
+        self.assertEqual(before, [p.read_bytes() for p in sorted(self.folder.rglob('*.json'))])
+        for days, minimum in [(-1,0),(8,0),(7,101),(7,41)]:
+            with self.assertRaises(ValueError):
+                insights.review(self.folder, now, '1h', days=days, minimum=minimum)
+
+    def test_factors_use_only_locked_nonzero_signed_evidence(self):
+        def item(score, actual, weight=10):
+            return dict(actual=actual, weights={'flow':weight}, factors={'flow':score, 'unknown':1})
+        records = [item(1, '上涨'),item(-1, '上涨'),item(0, '上涨'),item(None, '下跌'),
+                   item(-1, '震荡'),item(1, '上涨', 0),item(-1,'下跌')]
+        self.assertEqual(performance.factor_scores(records), [dict(name='flow', signals=4, flat=1, aligned=2,
+                                                                  opposed=1, directionalPct=66.67)])
+        self.assertIsNone(performance.interval({'total':0}))
 
 
 if __name__ == '__main__':

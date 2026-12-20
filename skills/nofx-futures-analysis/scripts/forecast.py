@@ -95,17 +95,21 @@ def main_plan(report, direction):
     return main
 
 
+def due_at(timestamp, unit):
+    boundary = ((timestamp+STEP-1)//STEP)*STEP
+    return boundary+HORIZONS[unit][0]*MINUTE
+
+
 def forecast(report, timestamp):
     quote = report[report['symbol']]
     if report['status'] != 'complete' or not quote['15m']['atr14']:
         return None
     price, atr = quote['last'], quote['15m']['atr14']
-    boundary = ((timestamp+STEP-1)//STEP)*STEP
     forecasts = {}
-    for unit, (minutes, multiple) in HORIZONS.items():
+    for unit, (_, multiple) in HORIZONS.items():
         width = Decimal(str(atr))*Decimal(str(multiple))
         base = Decimal(str(price))
-        due = boundary+minutes*MINUTE
+        due = due_at(timestamp, unit)
         forecasts[unit] = dict(estimate(factors(report, unit)), dueMs=due, due=stamp(due),
                                lower=float(base-width), upper=float(base+width), atrMultiple=multiple)
     main = main_plan(report, forecasts[PRIMARY]['direction'])

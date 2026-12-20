@@ -7,7 +7,7 @@ const frames = [...document.querySelectorAll('[data-frame]')].map((button) => bu
 const coverageFrames = [...frames, 'spot_1m', 'spot_5m'];
 const state = { symbols: [], symbol: '', frame: '15m', side: 'both', view: 'market', detail: null, usage: 'days' };
 const studies = [...document.querySelectorAll('.studies a')].map((link) => link.hash.slice(1));
-let studyHours = 24, reviewUnit = '1h';
+let studyHours = 24, reviewUnit = '1h', reviewDays = '0', reviewMinimum = '0';
 let activeRequest, feed, nextObservation;
 
 function element(tag, text, className) {
@@ -594,7 +594,7 @@ function receiveCandles(payload, streamed = false) {
 }
 
 const independentPages = ['system', 'history', 'radar', 'alerts'];
-const pages = ['market', 'forecasts', 'workstation', ...independentPages];
+const pages = ['market', 'forecasts', 'lab', 'workstation', ...independentPages];
 
 function view() {
   const key = location.hash.slice(1);
@@ -605,6 +605,8 @@ function navigate() {
   if (state.view === 'history') HistoryDesk.close();
   if (state.view === 'workstation') Workstation.close();
   if (state.view === 'alerts') AlertDesk.close();
+  if (state.view === 'lab') Lab.close();
+  if (state.view === 'forecasts') Replay.close();
   state.view = view();
   Research.clear();
   if (state.view !== 'market') {
@@ -612,8 +614,9 @@ function navigate() {
     if (byId('chart-panel').classList.contains('expanded')) expand();
   }
   const inDesk = studies.includes(state.view);
-  for (const anchor of document.querySelectorAll('nav a, .studies a')) {
-    if (anchor.hash === `#${state.view}` || (anchor.hasAttribute('data-research') && inDesk)) {
+  for (const anchor of document.querySelectorAll('nav a, .studies a, #forecast-nav a')) {
+    const parent = state.view === 'lab' && anchor.hash === '#forecasts' && anchor.closest('nav');
+    if (parent || anchor.hash === `#${state.view}` || (anchor.hasAttribute('data-research') && inDesk)) {
       anchor.setAttribute('aria-current', 'page');
       document.title = `${anchor.textContent} · MarketDataHub`;
     } else anchor.removeAttribute('aria-current');
@@ -628,6 +631,7 @@ function updateVisibility() {
   const enabled = Boolean(state.symbol) || independent;
   for (const key of pages) byId(key).hidden = !enabled || state.view !== key;
   byId('research').hidden = !enabled || !studies.includes(state.view);
+  byId('forecast-nav').hidden = !enabled || !['lab', 'forecasts'].includes(state.view);
   byId('ticker').hidden = !state.symbol || independent;
   byId('empty').hidden = enabled;
 }
@@ -717,6 +721,7 @@ async function refresh(enter = false) {
     if (feed && current.quote.source !== feed.source) resetCandles();
     renderList();
     renderTicker(current);
+    if (state.view === 'lab') return Lab.open(state.symbol, enter);
     if (state.view === 'workstation') return await Workstation.open(state.symbol, state.symbols, controller.signal);
     if (studies.includes(state.view)) {
       return await fetchStudy(controller);
@@ -725,7 +730,7 @@ async function refresh(enter = false) {
     const [detail, history, review] = await Promise.all([
       request(path, controller.signal),
       state.view === 'market' ? requestHistory(path, controller.signal) : null,
-      state.view === 'forecasts' ? request(`/api/review?symbol=${state.symbol}&unit=${reviewUnit}`, controller.signal) : null
+      state.view === 'forecasts' ? request(`/api/review?symbol=${state.symbol}&unit=${reviewUnit}&days=${reviewDays}&minimum=${reviewMinimum}`, controller.signal) : null
     ]);
     if (controller.signal.aborted) return;
     state.detail = detail;
@@ -753,7 +758,9 @@ async function refresh(enter = false) {
 
 function setSymbol(symbol) {
   Research.clear();
-  if (state.view === 'workstation' && state.symbol && !symbol) Workstation.close();
+  if (state.view === 'workstation' && state.symbol && symbol !== state.symbol) Workstation.close();
+  if (state.view === 'lab' && state.symbol && symbol !== state.symbol) Lab.close();
+  if (state.view === 'forecasts' && byId('replay').open) Replay.close();
   state.symbol = symbol;
   state.quote = null;
   state.detail = null;
@@ -798,6 +805,7 @@ function toggleTheme(light) {
   byId('theme').replaceChildren(icon(light ? 'moon' : 'sun'));
   chart.draw();
   if (state.view === 'workstation') Workstation.theme?.();
+  if (state.view === 'lab') Lab.theme?.();
 }
 
 function wireSwitch(key, callback) {
@@ -824,8 +832,11 @@ byId('hours').addEventListener('click', (event) => {
   refresh();
 });
 byId('review').addEventListener('change', (event) => {
-  if (event.target.id !== 'review-unit') return;
-  reviewUnit = event.target.value;
+  if (event.target.id === 'review-unit') reviewUnit = event.target.value;
+  else if (event.target.id === 'review-days') reviewDays = event.target.value;
+  else if (event.target.id === 'review-minimum') reviewMinimum = event.target.value;
+  else return;
+  Research.clear();
   refresh();
 });
 byId('choose').addEventListener('click', openPicker);

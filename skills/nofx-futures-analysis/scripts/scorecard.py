@@ -4,7 +4,7 @@ import json
 from collections import Counter, defaultdict
 
 from evaluation import classify, settle, settle_trial
-from forecast import HORIZONS, PRIMARY, SIDES
+from forecast import HORIZONS, PRIMARY, SIDES, due_at
 
 
 def counts(rows):
@@ -75,6 +75,10 @@ def explanation(record, unit, result):
 
 
 def settled(path, record, unit, history, save):
+    if unit != 'plan':
+        due = record['horizons'][unit]['dueMs']
+        if type(due) is not int or due != due_at(record['snapshotMs'], unit):
+            return dict(error='到期时间与预测周期不一致，未计分')
     if path.exists():
         stored = json.loads(path.read_bytes())
         if (stored['symbol'], stored['snapshotMs'], stored['unit']) != (record['symbol'], record['snapshotMs'], unit):
@@ -96,7 +100,7 @@ def settled(path, record, unit, history, save):
     return result
 
 
-def read_ledger(folder, now, history=None, save=None):
+def read_ledger(folder, now, history=None, save=None, *, evidence_for=None):
     rows = {unit: [] for unit in HORIZONS}
     trials = {}
     reports = folder/'reports'
@@ -112,13 +116,19 @@ def read_ledger(folder, now, history=None, save=None):
             row = {key: record[key] for key in ('symbol', 'snapshotMs', 'issued', 'version', 'price', 'stage')}
             row.update({key: item[key] for key in ('dueMs', 'due', 'lower', 'upper', 'direction', 'confidence')})
             row.update(overlap=bool(series and series[-1]['dueMs'] > issued), status='PENDING')
-            if item['dueMs'] <= now:
+            if type(item['dueMs']) is not int or item['dueMs'] != due_at(issued, unit):
+                row.update(status='UNVERIFIED', recordError=True, reason='到期时间与预测周期不一致，未计分')
+            elif item['dueMs'] <= now:
                 result = settled(reports/f'{path.stem}.{unit}.json', record, unit, history, save)
                 if result is None or 'error' in result:
                     row.update(status='UNVERIFIED', recordError=result is not None,
                                reason=result['error'] if result else '缺少已核实的到期收盘')
                 else:
                     row.update(result, status='VERIFIED')
+                    if unit == evidence_for:
+                        # Opt-in read model; do not change summaries or stored forecasts.
+                        row['factors'] = item.get('factors', {})
+                        row['weights'] = record.get('weights', {})
                     if not result['correct']:
                         row['review'] = explanation(record, unit, result)
             series.append(row)

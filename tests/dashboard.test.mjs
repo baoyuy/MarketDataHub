@@ -832,6 +832,109 @@ async function fitDesk(page, selector) {
   }
 }
 
+test('forecast performance: scoped statistics, actual version labels and a blind replay until the locked expiry',
+  {timeout:30000}, async context => {
+    const {page,url,directory} = await dashboard(context);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await seedResearch(directory);
+    const anon = await request.newContext({baseURL:url});
+    context.after(() => anon.dispose());
+    for (const path of ['/api/replay', '/api/lab?symbol=CLOUSDT']) assert.equal((await anon.get(path)).status(),401);
+    for (const path of ['/api/lab?symbol=CLOUSDT&fee=-1','/api/review?symbol=CLOUSDT&days=12',
+      '/api/review?symbol=CLOUSDT&minimum=80','/api/replay?symbol=CLOUSDT&snapshotMs=22']) {
+      assert.equal((await page.request.get(url+path)).status(),400);
+    }
+    await page.goto(`${url}/#forecasts`);
+    await page.locator('#review-days').selectOption('30');
+    await page.locator('#review-minimum').selectOption('40');
+    await page.locator('#review [data-score=versions]').click();
+    assert.match(await page.locator('.score-body').textContent(), /v1/);
+    await page.locator('#review [data-score=factors]').click();
+    await page.locator('.score-body tbody tr').first().waitFor();
+    await fitDesk(page, '#review');
+    const [response] = await Promise.all([page.waitForResponse(r => r.url().includes('/api/replay?')),
+      page.locator('.review-play').first().click()]);
+    const initial = await response.json();
+    assert.equal(initial.step, 0);
+    assert.equal(initial.points.length, 0);
+    assert.ok(!('result' in initial));
+    await page.locator('#replay[data-step="0"]').waitFor();
+    assert.equal(await page.locator('#replay-result').textContent(), '');
+    assert.ok(await page.locator('#replay-result').isHidden());
+    await page.locator('#replay-next').click();
+    await page.locator('#replay[data-step="1"]').waitFor();
+    await page.locator('#replay-reveal').click();
+    await page.locator('#replay-result').getByText(/未命中/).waitFor();
+    await fitDesk(page,'#replay');
+    await page.locator('#replay-reset').click();
+    await page.locator('#replay[data-step="0"]').waitFor();
+    assert.equal(await page.locator('#replay-result').textContent(), '');
+    await page.locator('#replay-close').click();
+    assert.ok(await page.locator('#replay').isHidden());
+    assert.deepEqual(errors, []);
+  });
+
+test('lab: real closed bars, cost changes, holdout, chart, custom dates and no persistent writes',
+  {timeout:30000}, async context => {
+    const {page,url,directory} = await dashboard(context);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await seedResearch(directory);
+    await execFileAsync('python3',['-B','-c', `
+from pathlib import Path
+import sys, storage
+db = storage.database(Path(sys.argv[1])/'market.sqlite3')
+step = 300000
+end = storage.now_ms()//step*step
+with db:
+    for i in range(288*7):
+        t = end-(288*7-i)*step
+        price = 1000+i
+        row = [t,price,price+2,price-1,price+1,10,t+step-1,price*10,3,7,price*7,'0']
+        db.execute('INSERT OR REPLACE INTO candles VALUES(?,?,?,?)',('CLOUSDT','5m',t,storage.encode(row)))
+db.close()`,directory]);
+    const ledger = `${url}/api/review?symbol=CLOUSDT`;
+    await seed(directory, 'ETHUSDT', 5000);
+    const before = await (await page.request.get(ledger)).json();
+    await page.goto(`${url}/#forecasts`);
+    await page.locator('#forecast-nav [href="#lab"]').click();
+    await page.locator('#lab[data-ready=true]').waitFor();
+    await page.locator('#lab-equity svg').first().waitFor();
+    assert.ok(await page.locator('#lab-trades tbody tr').count() > 5);
+    await page.locator('#lab-samples [data-sample=train]').click();
+    assert.ok(await page.locator('#lab-factors tbody tr').count() >= 3);
+    await page.locator('#lab-strategy').selectOption('reversal');
+    assert.ok(await page.locator('#lab-result').isHidden());
+    await page.locator('#lab-fee').fill('12');
+    await page.locator('#lab-slippage').fill('1.5');
+    await page.locator('#lab-oos').selectOption('40');
+    const [result] = await Promise.all([page.waitForResponse(r => r.url().includes('/api/lab?')),
+      page.locator('#lab-run').click()]);
+    const data = await result.json();
+    assert.equal(data.oos,40);
+    assert.ok(data.test.netPct < data.test.grossPct && data.test.grossPct < 0);
+    await page.locator('#lab[data-ready=true]').waitFor();
+    await page.locator('#theme').click();
+    await fitDesk(page,'#lab');
+    await page.locator('#lab-range').selectOption('custom');
+    await page.locator('#lab-start').fill('2025-01-01');
+    await page.locator('#lab-end').fill('2025-01-02');
+    await fitDesk(page,'#lab');
+    await page.locator('#lab-run').click();
+    await page.locator('#lab[data-ready=true]').waitFor();
+    assert.equal(await page.locator('#lab-trades tbody tr').count(),0);
+    assert.deepEqual(await (await page.request.get(ledger)).json(),before);
+    await page.route('**/api/overview', route => route.fulfill({status:503,body:'test offline'}));
+    await page.locator('#choose').click();
+    await page.locator('#query').fill('ETH');
+    await page.locator('#matches button').first().click();
+    await page.locator('#error').waitFor();
+    assert.ok(await page.locator('#lab-result').isHidden());
+    assert.ok(await page.locator('#lab-run').isDisabled());
+    assert.deepEqual(errors, []);
+  });
+
 test('workstation: linked panes, keyboard, persistent preferences and cross-coin mode', {timeout:25000}, async context => {
   const {page, url, directory} = await dashboard(context);
   const errors = [];

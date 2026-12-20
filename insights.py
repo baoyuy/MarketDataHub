@@ -5,6 +5,7 @@ import math
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
+import performance
 from storage import DERIVATIVES, MARKET_SYMBOL, MINUTE, SYMBOL, WIDTH, frame_start, watchlist
 from scorecard import counts, read_ledger
 
@@ -115,19 +116,24 @@ def quality(db, now):
     return sources
 
 
-def review(folder, now, horizon):
+def review(folder, now, horizon, days=0, minimum=0):
     """Derive the curve and period tables from the same validated, read-only ledger."""
-    if horizon not in ('15m', '1h', '4h') or folder.is_symlink():
+    if (horizon not in ('15m', '1h', '4h') or folder.is_symlink()
+            or days not in (0, 7, 30, 90, 365) or minimum not in (0, 40, 50, 60, 70)):
         raise ValueError('invalid forecast review')
-    result = dict(unit=horizon, points=[], errors=[], daily=[], weekly=[], total=0, warning=None)
+    result = dict(unit=horizon, days=days, minimum=minimum, points=[], errors=[], daily=[], weekly=[],
+                  total=0, warning=None, performance=None)
     try:
-        rows, _ = read_ledger(folder, now)
-    except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError):
+        rows, trials = read_ledger(folder, now, evidence_for=horizon)
+        selected = performance.select(rows[horizon], now, days, minimum)
+        plans = performance.select(trials, now, days, minimum) if horizon == '1h' else None
+        result['performance'] = performance.report(selected, plans)
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, ArithmeticError):
         result['warning'] = '台账不完整，暂不展示复盘统计。请检查核验服务。'
         return result
     groups = {'daily': defaultdict(list), 'weekly': defaultdict(list)}
     verified = []
-    for row in rows[horizon]:
+    for row in selected:
         if row.get('recordError'):
             result['warning'] = '部分核验记录异常，未计入准确率。'
         day = datetime.fromtimestamp(row['snapshotMs']/1000, BEIJING).date()

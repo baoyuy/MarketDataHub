@@ -1,0 +1,32 @@
+#forecast-nav { display:flex; gap:6px; margin-bottom:var(--gap); padding:4px; border-radius:10px; border:1px solid var(--line); background:var(--panel); width:fit-content; max-width:100% }
+#forecast-nav a { display:flex; gap:8px; align-items:center; color:var(--secondary); padding:9px clamp(10px,1.4vw,24px); font-weight:550; border-radius:7px }
+#forecast-nav a[aria-current] { color:var(--accent); background:var(--tint) }
+#forecast-nav a:hover { color:var(--accent) }
+#review .review-filters { display:flex; gap:7px; flex-wrap:wrap; max-width:100% }
+#review .review-filters select { font-family:inherit; padding:8px 12px; font-size:13px; cursor:pointer; max-width:100%; min-height:36px }
+#review .score-center { margin-bottom:var(--gap) }
+#review .score-center .mon-tabs { width:fit-content; flex-wrap:wrap; margin-bottom:12px }
+#review .score-body .note { padding:12px 0 0; line-height:1.75 }
+#review .score-groups { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--gap) }
+#review .score-groups :is(th,td) { padding:11px clamp(8px,.94vw,16px) }
+#review .score-groups .panel-heading { min-height:46px }
+#review .score-center .desk-metrics small { display:block }
+#review .review-play { padding:6px 12px; font-size:13px; color:var(--accent); background:var(--tint); border:1px solid transparent }
+#review .review-play:hover { border-color:var(--accent) }
+#review .study-table:has(.review-play) tr:hover td { background:var(--elevated) }
+@media (max-width:1160px) {
+  #review .score-groups { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #review .score-groups article:last-child { grid-column:1/-1 }
+}
+@media (max-width:760px) {
+  #review .score-groups { grid-template-columns:minmax(0,1fr) }
+  #review .score-groups :is(th,td) { padding:10px 8px; font-size:12px }
+  #review .score-center .mon-tabs { display:flex; gap:4px; width:100% }
+  #review .score-center .mon-tabs button { flex:1 0 auto; font-size:12px }
+}
+@media (max-width:480px) {
+  #forecast-nav { width:100% }
+  #forecast-nav a { justify-content:center; flex:1; padding-inline:4px; font-size:13px }
+  #review .review-filters { width:100%; display:grid; grid-template-columns:.7fr 1fr 1fr; gap:5px }
+  #review .review-filters select { min-width:0; padding-inline:4px; font-size:12px }
+}

@@ -17,7 +17,7 @@ window.Research = (() => {
   const stamp = (ms) => timeText(ms).slice(0, 11);
   const tones = ['accent', 'violet', 'amber', 'blue'];
   const color = (name) => `var(--${name})`;
-  let period = 'daily', previousStudy, previousReview;
+  let period = 'daily', previousStudy, previousReview, scoreView = 'groups';
 
   function svg(tag, attrs) {
     const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -281,6 +281,73 @@ window.Research = (() => {
     for (const id of ['research-body', 'review']) byId(id).replaceChildren(element('div', '正在读取…', 'placeholder'));
   }
 
+  function scoreCenter(data) {
+    const p = data.performance;
+    const root = make('div', 'score-center');
+    if (!p) return root;
+    const range = pair => pair ? `${pair[0]}% – ${pair[1]}%` : '—';
+    const summary = metrics([
+      ['筛选后准确率', positive(p.all.accuracyPct), `命中 ${p.all.correct} / 已核验 ${p.all.total}`, 'up'],
+      ['不重叠样本准确率', positive(p.independent.accuracyPct), `${p.independent.total} 个样本 · ${range(p.independent.interval)}`],
+      ['发布数量', p.issued, `待核验 ${p.pending} · 到期缺证 ${p.unverified}`],
+      ['最近连续命中', p.streak, '按已核验预测的发布时间排序']
+    ]);
+    const tabs = make('div', 'mon-tabs');
+    const report = make('div', 'score-body');
+    const options = {groups:'分组成绩', versions:'版本对比', calibration:'置信度校准', factors:'锁定因子'};
+    if (p.plans) options.plans = '计划表现';
+    const scoreTable = (heading, groups) => table(heading, '', ['分组','样本','命中','未命中','准确率'],
+      Object.entries(groups).map(([name,r]) => [name, r.total, r.correct, r.wrong, positive(r.accuracyPct)]));
+    const note = text => element('p', text, 'note');
+    function show(key) {
+      scoreView = key;
+      for (const b of tabs.children) b.setAttribute('aria-pressed', String(b.dataset.score === key));
+      report.dataset.view = key;
+      if (key === 'groups') {
+        const recent = Object.fromEntries(Object.entries(p.recent).map(([n,r]) => [`最近 ${n} 次`, r]));
+        report.replaceChildren(make('div', 'score-groups', scoreTable('近期窗口', recent),
+          scoreTable('预测方向',p.directions), scoreTable('市场阶段',p.stages)),
+          note('范围与规则估计筛选仅作用于历史复盘。近期窗口不足时按实有数量统计。区间为不重叠样本的 95% Wilson 参考区间；市场样本仍可能相关，不代表未来表现。'));
+      } else if (key === 'versions') {
+        report.replaceChildren(table('预测规则版本', '按实际发布记录分组',
+          ['规则版本','首条发布','末条发布','发布','已核验','准确率','不重叠样本','不重叠准确率','参考区间 · 95%'],
+          p.versions.map(r => [r.version, timeText(r.first,true), timeText(r.last,true), r.issued, r.all.total,
+            positive(r.all.accuracyPct), r.disjoint.total, positive(r.disjoint.accuracyPct), range(r.interval)])),
+          note('规则版本不是软件版本。每个版本按自身发布时间去除重叠，首条入选后只选在上次到期时或之后发布的记录。各版本的样本和市场环境可能不同，不能视为同一行情下的对照实验。'));
+      } else if (key === 'calibration') {
+        report.replaceChildren(table('规则估计与实际命中', '差值 = 实际命中率 − 平均估计',
+          ['估计分段','样本','平均估计','实际命中率','差值 · 百分点'], Object.entries(p.calibration).map(([name,r]) =>
+            [`${name}%`,r.total,positive(r.meanEstimatePct),positive(r.accuracyPct),
+              element('span', (r.accuracyPct-r.meanEstimatePct).toFixed(2), side(r.accuracyPct-r.meanEstimatePct))])),
+          note('按预测时的方向估计分组，仅含已核验样本。负值代表该组历史命中率低于估计值，不会自动调整规则。'));
+      } else if (key === 'factors') {
+        const names = {trend:'趋势',structure:'结构',flow:'主动净流',spot:'现货',oi:'持仓变化',momentum:'动量',
+          levels:'关键价位',crowding:'拥挤度',analogs:'历史相似度'};
+        report.replaceChildren(table('发布时的因子方向', '不重叠样本 · 仅统计非零贡献',
+          ['锁定因子','有信号','到期震荡','同向','反向','方向吻合率'], p.factors.map(r =>
+            [Object.hasOwn(names,r.name) ? names[r.name] : r.name,r.signals,r.flat,r.aligned,r.opposed,positive(r.directionalPct)])),
+          note('按原始因子分数 × 当时权重的正负，与到期突破方向比较。方向吻合率 = 同向 /（同向 + 反向），实际震荡另列。缺失和零信号不计入；这不是整个预测的准确率，也不证明因果关系。'));
+      } else if (key === 'plans') {
+        const plan = p.plans;
+        const names = {TARGET:'目标',STOP:'止损',SKIPPED:'未入场',TIMEOUT:'超时',UNCERTAIN:'顺序不明',PENDING:'待核验',UNVERIFIED:'缺证'};
+        report.replaceChildren(table('1h 主计划核验', '按信号去重 · 使用原计划成本',
+          ['计划数','目标 / 止损已决','目标命中率','有净值记录','平均净 R','平均净变动'],
+          [[plan.total, plan.decided,positive(plan.winPct),plan.priced,price(plan.meanNetR,3),percent(plan.meanNetPct,3)]]),
+          note(Object.entries(names).map(([k,label]) => `${label} ${plan.outcomes[k] || 0}`).join('　·　')),
+          note('仅纳入原始记录已锁定的计划，不生成新交易。目标命中率仅比较先到目标或先到止损的记录；净值均值仅含已有计价结果。'));
+      }
+    }
+    for (const [key,title] of Object.entries(options)) {
+      const button = element('button',title);
+      button.dataset.score = key;
+      button.onclick = () => show(key);
+      tabs.append(button);
+    }
+    show(Object.hasOwn(options,scoreView) ? scoreView : 'groups');
+    root.append(summary,tabs,report);
+    return root;
+  }
+
   function review(data) {
     const signature = JSON.stringify(data);
     if (previousReview === signature) return;
@@ -305,15 +372,29 @@ window.Research = (() => {
       tabs.append(button);
     }
     choose(period);
-    const controls = make('div', 'desk-controls', element('h2', '历史复盘'), tabs, unit);
+    function filter(name, title, items, format) {
+      const select = element('select');
+      select.id = `review-${name}`;
+      select.setAttribute('aria-label', title);
+      for (const value of items) select.add(new Option(format(value), value, false, value === data[name]));
+      return select;
+    }
+    const days = filter('days','发布时间范围',[0,7,30,90,365],n => n ? `近 ${n} 天` : '全部时间');
+    const minimum = filter('minimum','规则估计下限',[0,40,50,60,70],n => n ? `估计 ≥ ${n}%` : '全部估计');
+    const controls = make('div', 'desk-controls', element('h2', '历史复盘'), make('div','review-filters',unit,days,minimum));
     const series = plot('累计准确率', `${data.unit} · 已核验 ${data.total} 次`, data.points,
       [['accuracy', '命中率']], {formatY:positive, caption:'横轴按预测发布时间排列，仅含已核验记录，最多显示最近 300 个累计值。'});
     const errors = table('历史错判', '最近 100 条 · 复核线索并非已证实原因',
-      ['发布时间', '预测', '实际', '规则估计', '基准价', '到期收盘', '原验证区间', '复盘线索'],
-      data.errors.map((e) => [timeText(e.snapshotMs, true), e.direction, e.actual, positive(e.confidence), exact(e.price),
-        exact(e.close), `${exact(e.lower)} – ${exact(e.upper)}`, e.review]));
+      ['回放', '发布时间', '预测', '实际', '规则估计', '基准价', '到期收盘', '原验证区间', '复盘线索'],
+      data.errors.map((e) => {
+        const button = element('button','回放','review-play');
+        button.onclick = () => Replay.open(state.symbol,data.unit,e.snapshotMs);
+        return [button,timeText(e.snapshotMs, true), e.direction, e.actual, positive(e.confidence), exact(e.price),
+          exact(e.close), `${exact(e.lower)} – ${exact(e.upper)}`, e.review];
+      }));
     const body = make('div', 'study-panels', series, reports);
-    root.replaceChildren(controls, ...(data.warning ? [element('p',data.warning,'study-warning')] : []), body, errors);
+    root.replaceChildren(controls, ...(data.warning ? [element('p',data.warning,'study-warning')] : []), scoreCenter(data),
+      make('div','desk-controls',element('h2','核验趋势'),tabs),body,errors);
     previousReview = signature;
   }
 

@@ -9,6 +9,9 @@
 !alerts.py
 !notifier.py
 !workstation.py
+!lab.py
+!performance.py
+!replay.py
 !atomic_file.py
 !bridge.py
 !archive.py
