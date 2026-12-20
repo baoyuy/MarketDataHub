@@ -30,6 +30,7 @@ window.QualityDesk = (() => {
         </div>
       </div>
       <dl class="panel" id="qc-stats" aria-label="全部币种质量摘要"></dl>
+      <section id="qc-diagnostics" hidden></section>
       <p id="qc-message" role="status" hidden></p>
       <div class="qc-panels">
         <article class="panel">
@@ -55,6 +56,7 @@ window.QualityDesk = (() => {
           <p class="note">自动核对关注币种的 1m K 线，文件延迟时稍后重试。可单独提交历史日期；仅补缺失的分钟线，已有数据保留原值。</p>
         </form>
       </div>
+      <section id="qc-gaps"></section>
       <article class="panel">
         <div class="panel-heading"><h2>每日覆盖 <span class="count" id="qc-total"></span></h2>
           <div class="qc-actions"><select id="qc-day" aria-label="覆盖日期 UTC"></select>
@@ -406,7 +408,7 @@ window.QualityDesk = (() => {
   }
 
   function revisions(rows) {
-    const labels = {legacy:'旧版',websocket:'实时推送',rest:'REST',daily:'官方日包'};
+    const labels = {legacy:'旧版',websocket:'实时推送',rest:'REST','rest-repair':'历史修补',daily:'官方日包'};
     table('evidence',['开盘时间','版本','来源','接收时间','开 / 收','高 / 低','成交量','成交额','成交笔数','主动买入量','主动买入额'],
       rows.map(r => [timeText(r.opened,true), `#${r.revision}`, labels[r.source] || r.source, timeText(r.received,true),
         `${field(r.bar,1)} / ${field(r.bar,4)}`, `${field(r.bar,2)} / ${field(r.bar,3)}`,
@@ -539,6 +541,11 @@ window.QualityDesk = (() => {
     options(id('verify-symbol'), data.symbols.length || removed.length
       ? [...data.symbols.map(s => [s,s]), ...removed] : [['','暂无可核对币种']]);
     draw();
+    // The report, per-day jobs and trade list may already occupy three of
+    // the four shared query slots. Keep the two new panels in a single lane.
+    Promise.resolve(window.GapJobs?.render(payload)).then(() => {
+      if (data === payload && state.view === 'quality') window.Diagnostics?.render(data.symbols);
+    });
   }
   return { render, url };
 })();

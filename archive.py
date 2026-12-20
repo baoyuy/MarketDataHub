@@ -11,6 +11,7 @@ from pathlib import Path
 
 import archive_metrics
 import stream_quality
+import telemetry
 from storage import DATA, database, now_ms
 
 
@@ -148,6 +149,7 @@ def _archive_once(db, root, limit):
     created = now_ms()
     timings = {}
     watermarks = {}
+    metrics = telemetry.Batch()
     for _, _, source, market, symbol, kind, stamp, received, key, _ in rows:
         if source == 'websocket' and kind == 'kline_multi' and key:
             kind = key.partition(':')[0]
@@ -157,6 +159,8 @@ def _archive_once(db, root, limit):
             identity = symbol, source, market, kind
             watermarks[identity] = max(stamp, watermarks.get(identity, stamp))
         stream_quality.measure(timings, source, market, kind, 'archive', created-received)
+        if source == 'websocket' and kind != 'aggTrade_invalid':
+            metrics.archived(symbol, created-received)
     with db:
         for *part, profile in parts:
             db.execute('''INSERT INTO archive_parts
@@ -166,6 +170,7 @@ def _archive_once(db, root, limit):
             archive_metrics.intake(db, created, part[2], part[3], part[6], part[7], profile, event_day=part[1])
         stream_quality.record(db, timings, created)
         stream_quality.archived(db, watermarks, created)
+        metrics.record(db, created)
         removed = db.execute('DELETE FROM raw_events WHERE id BETWEEN ? AND ?', (rows[0][0], rows[-1][0]))
         if removed.rowcount != len(rows):
             raise RuntimeError('归档队列已变化，取消本批登记')

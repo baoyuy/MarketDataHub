@@ -156,6 +156,9 @@ def observe(db, symbol, market, trade_id, stamp):
     db.execute('''INSERT INTO trade_watermarks VALUES(?,?,?,?,?) ON CONFLICT(symbol,market)
                   DO UPDATE SET since=excluded.since, high=excluded.high, stamp=excluded.stamp''',
                (symbol, market, since, trade_id, stamp))
+    # Only comparable high-water marks constitute a pair. Late, duplicate,
+    # first and out-of-subscription events have no continuity denominator.
+    return trade_id == high+1 if high is not None else None
 
 
 def _validated(rows, gap, last, limit):

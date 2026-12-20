@@ -2,6 +2,8 @@
 
 import json
 
+import telemetry
+
 
 CHANNELS = ('futures:book', 'futures:market', 'spot:market', 'futures:klines')
 
@@ -13,11 +15,18 @@ def initialize(db):
             started INTEGER NOT NULL, ended INTEGER, reason TEXT NOT NULL);
         CREATE UNIQUE INDEX IF NOT EXISTS stream_offline
             ON stream_interruptions(symbol,channel) WHERE ended IS NULL;
+        CREATE INDEX IF NOT EXISTS stream_periods ON stream_interruptions(symbol,channel,ended);
         CREATE TABLE IF NOT EXISTS stream_counts(
             symbol TEXT, kind TEXT, late INTEGER NOT NULL, rejected INTEGER NOT NULL,
             PRIMARY KEY(symbol,kind)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS stream_watch(
             symbol TEXT PRIMARY KEY, since INTEGER NOT NULL, observed INTEGER NOT NULL) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS channel_evidence(
+            symbol TEXT, channel TEXT, since INTEGER, started INTEGER,
+            PRIMARY KEY(symbol,channel)) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS channel_retired AFTER DELETE ON stream_watch BEGIN
+            DELETE FROM channel_evidence WHERE symbol=OLD.symbol;
+        END;
         CREATE TABLE IF NOT EXISTS flow_samples(
             source TEXT,market TEXT,kind TEXT,phase TEXT,slot INTEGER,minute INTEGER,
             samples INTEGER,total INTEGER,peak INTEGER,
@@ -138,10 +147,14 @@ def link(db, data, now):
     for symbol in data['symbols']:
         if symbol not in watched or stamp < watched[symbol]:
             continue  # A retiring connection can still have buffered messages.
+        db.execute('''INSERT INTO channel_evidence VALUES(?,?,?,?) ON CONFLICT(symbol,channel)
+                      DO UPDATE SET since=excluded.since,started=excluded.started
+                      WHERE excluded.since<>since''', (symbol, channel, watched[symbol], stamp))
         if up:
             closed = db.execute('''UPDATE stream_interruptions SET ended=max(started,?)
                                    WHERE symbol=? AND channel=? AND ended IS NULL''', (stamp, symbol, channel))
             if closed.rowcount:
+                telemetry.reconnect(db, symbol, now)
                 # An acknowledged reconnect is not a fresh push. Remember the
                 # boundary without scanning interruption history in Web.
                 db.execute('''INSERT INTO latest VALUES(?,?,?,'null') ON CONFLICT(symbol,name)

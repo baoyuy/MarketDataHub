@@ -964,6 +964,59 @@ db.close()
   assert.deepEqual(errors,[]);
 });
 
+test('quality: evidence coverage, latency trends and persistent historical job controls', {timeout:25000}, async context => {
+  const {page,url,directory} = await dashboard(context);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const guest = await request.newContext({ baseURL:url, extraHTTPHeaders:{Origin:url} });
+  context.after(() => guest.dispose());
+  assert.equal((await guest.post('/api/gap-jobs',{data:{}})).status(),401);
+  assert.equal((await guest.get('/api/gap-jobs')).status(),401);
+  await execFileAsync('python3',['-B','-c',`
+import storage, telemetry, sys
+from pathlib import Path
+db=storage.database(Path(sys.argv[1])/'market.sqlite3',initialize=True)
+now=storage.now_ms()
+with db:
+    batch=telemetry.Batch()
+    batch.arrival('BTCUSDT',now-3,now-103,now)
+    batch.record(db,now)
+db.close()
+`,directory]);
+  await page.goto(url+'/#quality');
+  await page.locator('#diag-weight').getByText('证据权重 10 / 100').waitFor();
+  assert.equal(await page.locator('#diag-plot span').count(),24);
+  assert.match(await page.locator('#diag-summary').innerText(),/100 ms/);
+  await page.locator('#diag-hours [data-hours="168"]').click();
+  await page.locator('#diag-plot span').nth(167).waitFor({state:'attached'});
+  await page.locator('#diag-plot').press('Home');
+  assert.match(await page.locator('#diag-hover').innerText(),/无样本/);
+  await page.locator('#diag-symbol').selectOption('ETHUSDT');
+  await page.locator('#diag-weight').getByText('证据权重 0 / 100').waitFor();
+  assert.equal(await page.locator('#diag-score').textContent(),'—');
+  await page.locator('#gap-new').click();
+  await page.locator('#gap-editor [data-days="30"]').click();
+  await page.locator('#gap-symbols input[value="ETHUSDT"]').check();
+  assert.match(await page.locator('#gap-size').textContent(),/60 项/);
+  await fitDesk(page, '#gap-editor');
+  await page.locator('#gap-submit').click();
+  const control = key => page.locator(`#gap-jobs [data-job="1"] [data-action="${key}"]`);
+  await control('pause').click();
+  await control('resume').waitFor();
+  await page.reload();
+  await control('resume').click();
+  await control('pause').waitFor();
+  await control('details').click();
+  await page.locator('#gap-next:enabled').click();
+  await page.locator('#gap-page').getByText(/51–60/).waitFor();
+  await page.locator('#gap-close').click();
+  page.once('dialog', d => d.accept());
+  await control('cancel').click();
+  await page.locator('#gap-jobs').getByText('任务取消').waitFor();
+  await fitDesk(page, '#quality-center');
+  assert.deepEqual(errors,[]);
+});
+
 test('quality center: actual audit, manual queue, dates, mobile and guest restrictions', {timeout:25000}, async context => {
   const {page,url,directory} = await dashboard(context);
   const errors = [];

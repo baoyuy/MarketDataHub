@@ -6,6 +6,7 @@ from contextlib import closing
 
 import archive_metrics
 import capacity as disk_capacity
+import gap_jobs
 import maintenance
 import scrub
 import series_quality
@@ -182,6 +183,8 @@ def conditions(db, data, now, archive=None, ingest=None):
         issues['成交修补失败'] = (2, '存在修补失败的聚合成交区段，请在数据质量中核对')
     if 'alert_daily_faults' in tables and db.execute('SELECT 1 FROM alert_daily_faults LIMIT 1').fetchone():
         issues['官方日包核对失败'] = (2, '存在核对失败且尚未重新验证的官方日包')
+    if gap_jobs.has_faults(db):
+        issues['历史修补失败'] = (2, '历史任务仍有未补齐的时间格，请在数据质量中核对')
     # A failed series range may later be filled by a routine REST overlap.
     # Check the indexed first point before counting any large expired range.
     if 'series_gaps' in tables and db.execute("""SELECT 1 FROM series_gaps g

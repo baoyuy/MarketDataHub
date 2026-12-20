@@ -36,7 +36,7 @@ window.Integrity = (() => {
     if (mode === 'gaps') {
       headers = ['合约','数据源','起始 · 北京时间','结束','点数','尝试','状态'];
       rows = (series.recent || []).map(r => [r.symbol, names[r.name] || r.name, stamp(r.start), stamp(r.end), r.count, r.attempts, states[r.state] || r.state]);
-      note = '最近更新的 30 段 · 按 5 分钟网格检测。尚未发布的末点不算作历史缺口。';
+      note = '自动回补的最近 30 段历史结果 · 按 5 分钟网格检测，尚未发布的末点不计。手动补入后请到「数据质量」查看复核后的实际覆盖。';
     } else if (mode === 'streams') {
       headers = ['合约','订阅组','起始 · 北京时间','结束','说明'];
       rows = (streams.recent || []).map(r => [r.symbol, r.channel, stamp(r.start), r.end ? stamp(r.end) : '尚未恢复', r.reason]);
@@ -84,7 +84,7 @@ window.Integrity = (() => {
     }
     byId('audit-time').textContent = data.updated ? `观测 ${timeText(data.updated)} UTC+8` : '等待首轮巡检';
     const stats = [['待恢复连接', streams.open], ['待修补点', series.activeMissing ?? series.missing], ['累计补齐', series.repaired],
-      ['未能恢复', series.unavailable], ['统计修订', series.revisions], ['队首等待', data.queueAge == null ? null : data.queueAge+'s']];
+      ['自动未补齐 · 累计', series.unavailable], ['统计修订', series.revisions], ['队首等待', data.queueAge == null ? null : data.queueAge+'s']];
     byId('audit-stats').replaceChildren(...stats.map(([label, value], i) => {
       const block = element('div');
       block.append(element('span', label, 'meta'), element('strong', value ?? '—', value && [0,1,3].includes(i) ? 'neutral' : ''));

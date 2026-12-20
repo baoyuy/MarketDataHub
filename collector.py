@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import alerts
 import archive
+import gap_jobs
 import ingress
 import maintenance
 import operations
@@ -24,6 +25,7 @@ import trade_repair
 import compaction
 import series_quality
 import stream_quality
+import telemetry
 from research import HEAT_SLOTS, HEAT_STEP
 from storage import (CORE, DAY, DERIVATIVES, MINUTE, ROOT, WIDTH, cache_indicators, database,
                      archive_status, frame_start, get, missing_start, now_ms, public, put, queue_event,
@@ -72,7 +74,7 @@ def event_identity(kind, row):
     return row.get('E', row.get('T'))
 
 
-def stream_event(db, event, now, timings=None):
+def stream_event(db, event, now, timings=None, metrics=None):
     if event['kind'] == '_link':
         stream_quality.link(db, event['data'], now)
         return
@@ -105,8 +107,12 @@ def stream_event(db, event, now, timings=None):
         if 'E' in row or 'T' in row:
             stream_quality.measure(timings, 'websocket', market, plain, 'receive', received-timestamp)
         stream_quality.measure(timings, 'websocket', market, plain, 'process', now-received)
+    if inserted and metrics is not None:
+        metrics.arrival(symbol, received, row.get('E', row.get('T')), now)
     if plain == 'aggTrade':
-        trade_repair.observe(db, symbol, market, row.get('a'), row.get('T'))
+        adjacent = trade_repair.observe(db, symbol, market, row.get('a'), row.get('T'))
+        if inserted and metrics is not None:
+            metrics.transition(symbol, adjacent)
     if now-min(timestamp, quote_time) >= 30000:
         # Retain the exchange JSON and both timestamps. REST reconciliation
         # owns any missing closes; stale quotes must not drive the live UI.
@@ -192,13 +198,15 @@ def consume_batch(db, line, read_at):
     now = now_ms()
     payload = json.loads(line)
     timings = {}
+    metrics = telemetry.Batch()
     for item in payload.values() if isinstance(payload, dict) else payload:
         try:
             item.setdefault('received', read_at)
-            stream_event(db, item, now, timings)
+            stream_event(db, item, now, timings, metrics)
         except (IndexError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
             logging.warning('invalid websocket item: %s', error)
     stream_quality.record(db, timings, now)
+    metrics.record(db, now)
 
 
 def stop_stream(db, process, spool=None):
@@ -424,6 +432,7 @@ def collect_global(db, task, symbols):
                           SELECT symbol,name,observed FROM series WHERE name IN ('depth','openInterest','market5m')
                           AND name=? AND observed<? ORDER BY observed LIMIT 4096)""", (name, now-days*DAY))
         db.execute('DELETE FROM watch WHERE until_ms<=?', (now,))
+        telemetry.expire(db, now)
 
 
 def collect_symbol(db, symbol, task):
@@ -532,6 +541,7 @@ def serve():
     threading.Thread(target=scrub.run, args=(STOP,), daemon=True, name='archive-scrub').start()
     threading.Thread(target=quality.run, args=(STOP, request), daemon=True, name='quality').start()
     threading.Thread(target=quality.run, args=(STOP, request, True), daemon=True, name='recent-trades').start()
+    threading.Thread(target=gap_jobs.run, args=(STOP, request), daemon=True, name='gap-repair').start()
     maintenance_thread = threading.Thread(target=maintenance.run, args=(STOP,), daemon=True, name='backup')
     maintenance_thread.start()
     threading.Thread(target=alerts.run, args=(STOP,), daemon=True, name='alerts').start()

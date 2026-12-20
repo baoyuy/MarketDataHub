@@ -32,6 +32,9 @@ def initialize(db):
             reason TEXT NOT NULL, opened INTEGER NOT NULL, updated INTEGER NOT NULL, resolved INTEGER);
         CREATE UNIQUE INDEX IF NOT EXISTS archive_fault_open ON archive_faults(path) WHERE resolved IS NULL;
         CREATE INDEX IF NOT EXISTS archive_fault_recent ON archive_faults(updated,id) WHERE resolved IS NULL;
+        CREATE TABLE IF NOT EXISTS scrub_observations(
+            day INTEGER, symbol TEXT, checks INTEGER, failed INTEGER,
+            PRIMARY KEY(day,symbol)) WITHOUT ROWID;
         CREATE TRIGGER IF NOT EXISTS archive_fault_retired AFTER DELETE ON archive_parts BEGIN
             UPDATE archive_faults SET resolved=CAST(strftime('%s','now') AS INTEGER)*1000
                 WHERE path=OLD.path AND resolved IS NULL;
@@ -117,6 +120,7 @@ def step(db, root, now, stop=None):
         after = ''
         horizon = db.execute('SELECT max(path) FROM archive_parts').fetchone()[0] or ''
         with db:
+            db.execute('DELETE FROM scrub_observations WHERE day<?', (now//DAY-6,))
             db.execute('''UPDATE archive_scrub SET state='running',requested=0,started=?,updated=?,finished=NULL,
                           checked=0,bytes=0,failed=0,cursor='',horizon=? WHERE id=1''', (now,now,horizon))
     if db.execute('SELECT rows FROM queue_totals WHERE id=1').fetchone()[0] >= BACKLOG:
@@ -153,6 +157,13 @@ def step(db, root, now, stop=None):
             if compaction.indexed(db, after) != part:
                 continue
             checked += 1
+            # Attribute only parts with an actual symbol profile. Do not assume
+            # that a successful global sweep proves anything for an unseen pair.
+            db.execute('''INSERT INTO scrub_observations
+                SELECT ?,key,1,? FROM archive_profiles,json_each(
+                    CASE WHEN json_valid(symbols) THEN symbols ELSE '{}' END) WHERE archive_profiles.path=?
+                ON CONFLICT(day,symbol) DO UPDATE SET checks=checks+1,failed=failed+excluded.failed''',
+                       (now//DAY, int(bool(reason)), after))
             if reason:
                 failed += 1
                 db.execute('''INSERT INTO archive_faults(path,checksum,reason,opened,updated) VALUES(?,?,?,?,?)

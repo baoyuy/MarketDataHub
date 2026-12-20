@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import date
 
 import official
+import diagnostics
 import quality_calendar
 import quality_evidence
 import storage
@@ -252,6 +253,8 @@ def query(db, now, args):
     if set(args) == {'end'} and _valid_day(args['end'],now):
         return status(db, now, args['end'])
     view = args.get('view')
+    if view == 'diagnostics' and set(args) == {'view','symbol','hours'} and args['hours'] in ('24','168'):
+        return diagnostics.report(db, now, args['symbol'], int(args['hours']))
     if view == 'report':
         return quality_calendar.report(db,now,{k:v for k,v in args.items() if k != 'view'})
     if view in ('diff','revisions'):

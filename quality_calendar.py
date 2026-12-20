@@ -23,6 +23,14 @@ def initialize(db):
         INSERT OR IGNORE INTO calendar_work VALUES(1,0,NULL);
         CREATE INDEX IF NOT EXISTS coverage_start ON coverage_windows(start);
         CREATE INDEX IF NOT EXISTS coverage_end ON coverage_windows(end);
+        CREATE TABLE IF NOT EXISTS calendar_signals(
+            day TEXT PRIMARY KEY, generation INTEGER NOT NULL) WITHOUT ROWID;
+        -- A repair can arrive while this day is already queued and being read.
+        -- BEFORE also fires for an ignored duplicate on a rolled-back writer.
+        CREATE TRIGGER IF NOT EXISTS calendar_signal BEFORE INSERT ON coverage_requests BEGIN
+            INSERT INTO calendar_signals VALUES(NEW.day,1) ON CONFLICT(day)
+                DO UPDATE SET generation=generation+1;
+        END;
     ''')
 
 
@@ -73,6 +81,9 @@ def audit(db, day, now, *, turn=None, cursor=None):
     end = begin+DAY
     if end > now:
         raise ValueError('仅能巡检已经结束的 UTC 日期。')
+    def generation():
+        return db.execute('SELECT generation FROM calendar_signals WHERE day=?', (day,)).fetchone()
+    signal = generation()
     periods = _ranges(db, begin, end, now)
     symbols = {s for s, _ in periods} | set(storage.watchlist(db, now))
     previous = db.execute('SELECT payload FROM coverage_days WHERE day=?', (day,)).fetchone()
@@ -94,7 +105,9 @@ def audit(db, day, now, *, turn=None, cursor=None):
     with db:
         db.execute('INSERT OR REPLACE INTO coverage_days VALUES(?,?,?)', (day, now, encode(rows)))
         db.execute('INSERT OR REPLACE INTO calendar_audits VALUES(?,?)', (day, now))
-        db.execute('DELETE FROM coverage_requests WHERE day=?', (day,))
+        if signal == generation():  # A newer request must survive this older calculation.
+            db.execute('DELETE FROM coverage_requests WHERE day=?', (day,))
+            db.execute('DELETE FROM calendar_signals WHERE day=?', (day,))
         if turn is not None:
             db.execute('UPDATE calendar_work SET turn=?,cursor=coalesce(?,cursor) WHERE id=1', (turn,cursor))
     return rows

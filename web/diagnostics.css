@@ -1,0 +1,39 @@
+#qc-diagnostics { min-width:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+#qc-diagnostics :is(small,.muted,output,#diag-axis) { font-size:12px; font-weight:400; color:var(--muted) }
+#qc-diagnostics .diag-grid { display:grid; grid-template-columns:minmax(170px,1fr) minmax(430px,3fr); padding-inline:var(--pad); gap:14px }
+#qc-diagnostics .diag-grade { display:grid; align-content:center; justify-items:center; text-align:center; gap:12px; border-radius:12px; background:linear-gradient(125deg,var(--tint),transparent) }
+#qc-diagnostics .diag-grade small { display:block; margin-top:4px }
+#diag-gauge { width:128px; aspect-ratio:1; border-radius:50%; display:grid; place-content:center; background:radial-gradient(closest-side,var(--panel) 89%,transparent 91%),conic-gradient(var(--accent) var(--arc),var(--line) 0) }
+#diag-gauge strong { font-size:29px; letter-spacing:-.04em; line-height:1.2 }
+#diag-measures div { display:grid; gap:13px; grid-template-columns:minmax(114px,1fr) 1fr 72px minmax(185px,1.5fr); align-items:center; text-align:right; padding:7px 0; font-size:13px }
+#diag-measures div+div { border-top:1px solid var(--rule) }
+#diag-measures span { text-align:left }
+#quality-center #diag-measures progress { width:100%; color:var(--accent) }
+#diag-summary { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; padding-inline:var(--pad) }
+#diag-summary div { padding:12px; border-radius:9px; background:var(--elevated) }
+#diag-summary dd { font-size:20px; line-height:1.3; margin:5px 0 }
+#diag-summary dt { white-space:normal }
+#qc-diagnostics .diag-chart { padding:14px var(--pad) 0 }
+#qc-diagnostics :is(.diag-tools,#diag-axis) { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
+#diag-plot { height:100px; margin-block:12px 6px; display:flex; align-items:flex-end; gap:1px; cursor:crosshair; touch-action:pan-y;
+  background:repeating-linear-gradient(to top,var(--rule) 0 1px,transparent 1px 25%) }
+#diag-plot span { flex:1; min-width:0; border-radius:3px 3px 0 0; background:var(--accent); opacity:.58 }
+#diag-plot span.unknown { background:var(--line); height:2% }
+#diag-plot span.selected { background:var(--blue); opacity:1; outline:1px solid var(--blue) }
+@media(max-width:880px) {
+  #qc-diagnostics .diag-grid { grid-template-columns:minmax(0,1fr) }
+  #qc-diagnostics .diag-grade { display:flex; justify-content:center; align-items:center; padding:10px 4px }
+  #diag-gauge { width:106px; flex:none }
+  #diag-gauge strong { font-size:24px }
+  #diag-summary { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@media(max-width:560px) {
+  #diag-measures div { grid-template-columns:1fr auto; gap:4px 9px }
+  #diag-measures strong { grid-column:2; grid-row:1 }
+  #diag-measures small { max-width:46vw }
+  #diag-summary div { padding:9px }
+  #diag-summary dd { font-size:16px }
+  #diag-axis span:nth-child(2) { display:none }
+  #diag-plot { gap:0 }
+  #diag-plot span { border-radius:0 }
+}

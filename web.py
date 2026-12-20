@@ -22,6 +22,7 @@ import admin
 import alerts
 import archive_metrics
 import capacity
+import gap_jobs
 import history
 import insights
 import lab
@@ -47,7 +48,8 @@ STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates
           'terminal.css', 'research.js', 'technicals.css', 'technicals.js', 'history.css',
           'history.js', 'monitor.js', 'monitor.css', 'integrity.js', 'workstation.js', 'workstation.css',
           'alerts.js', 'alerts.css', 'replay.js', 'replay.css', 'lab.js', 'lab.css', 'performance.css',
-          'quality.js', 'quality.css', 'maintenance.js', 'maintenance.css', 'updates.css'}
+          'quality.js', 'quality.css', 'maintenance.js', 'maintenance.css', 'updates.css',
+          'gap-jobs.js', 'gap-jobs.css', 'diagnostics.js', 'diagnostics.css'}
 LOGIN_FILES = {'/login': 'login.html', '/login.css': 'login.css', '/login.js': 'login.js'}
 HOST = re.compile(r'([a-z0-9.-]{1,253}|\[::1\])(?::[0-9]{1,5})?')
 UPDATE_SOCKET = '/run/mdh-updater/control.sock'
@@ -607,7 +609,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return self.send_json(overview(self.data_dir, include_coverage=coverage_requested))
             if request.path in ('/api/history', '/api/radar', '/api/research', '/api/review',
                                 '/api/workstation', '/api/alerts', '/api/replay', '/api/lab', '/api/quality',
-                                '/api/maintenance'):
+                                '/api/maintenance', '/api/gap-jobs'):
                 return self.analysis_route(request)
             if request.path == '/api/watchlist':
                 db = open_database(self.data_dir)
@@ -679,6 +681,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     result = alerts.status(db, now)
                 elif path == '/api/quality':
                     result = quality.query(db, now, args)
+                elif path == '/api/gap-jobs' and not args:
+                    result = gap_jobs.status(db, now)
+                elif path == '/api/gap-jobs' and set(args) in ({'id'}, {'id','offset'}):
+                    result = gap_jobs.details(db, now, **args)
                 elif path == '/api/maintenance' and not args:
                     result = maintenance.status(db, self.data_dir, now)
                 elif path == '/api/maintenance' and args.get('view') == 'intake' and set(args) == {'view', 'day'}:
@@ -746,7 +752,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def post_route(self, request):
         if request.path == '/api/version':
             return self.request_update(request.query)
-        changes = {'/api/alerts': alerts.change, '/api/quality': quality.change, '/api/maintenance': maintenance.change}
+        changes = {'/api/alerts': alerts.change, '/api/quality': quality.change, '/api/maintenance': maintenance.change,
+                   '/api/gap-jobs': gap_jobs.change}
         if request.path in changes and not request.query:
             handler = changes[request.path]
             payload = self.payload(1024)

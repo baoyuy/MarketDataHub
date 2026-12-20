@@ -1,0 +1,52 @@
+#qc-gaps { min-width:0; overflow-wrap:anywhere }
+#qc-gaps .primary-button { color:var(--bg); font-size:13px; min-height:36px; padding:8px 15px }
+#qc-gaps .primary-button svg { width:15px; height:15px }
+#qc-gaps .gap-buttons, #qc-gaps .gap-line { display:flex; gap:6px; flex-wrap:wrap; align-items:center; justify-content:flex-end }
+#qc-gaps .gap-line { justify-content:space-between; gap:10px }
+#qc-gaps .gap-buttons button, #gap-calendar { background:var(--elevated); color:var(--secondary); padding:7px 9px; font-size:12px }
+#qc-gaps .gap-buttons button:is(:hover,[data-action=details]), #gap-calendar { background:var(--tint); color:var(--accent) }
+#qc-gaps .gap-buttons button[data-action=cancel] { color:var(--down) }
+#qc-gaps #gap-pressure { color:var(--amber); background:color-mix(in srgb,var(--amber) 7%,transparent) }
+#qc-gaps #gap-message.up { color:var(--up) }
+#qc-gaps #gap-message.down { color:var(--down) }
+#qc-gaps td:first-child small { margin-left:0 }
+#gap-jobs :is(th,td), #gap-rows :is(th,td) { padding-inline:clamp(9px,1vw,16px) }
+#gap-jobs td:first-child { min-width:165px; white-space:normal }
+#gap-jobs td:last-child { min-width:100px }
+#qc-gaps dialog { width:min(960px,95vw); max-height:90dvh; overflow:auto; padding:0; scrollbar-width:thin }
+#qc-gaps #gap-editor { width:min(700px,95vw) }
+#gap-details #gap-rows { max-height:min(55dvh,560px) }
+#gap-details .qc-pager { border-bottom:0 }
+#gap-fields { display:grid; grid-template-columns:minmax(0,1fr); gap:11px; min-width:0; margin:0; border:0; padding:3px var(--pad) var(--pad) }
+#gap-fields strong { font-size:13px; font-weight:550 }
+#gap-fields .gap-dates { display:grid; gap:10px; grid-template-columns:repeat(2,minmax(0,1fr)) auto; align-items:end; margin-bottom:4px }
+#gap-fields .gap-dates label { display:grid; gap:5px; min-width:0; color:var(--secondary); font-size:12px }
+#gap-fields input[type=date] { width:100% }
+#gap-fields .gap-choices { display:flex; gap:7px; flex-wrap:wrap }
+#gap-fields .gap-choices label { display:flex; min-width:0; align-items:center; gap:6px; font-size:12px; color:var(--secondary);
+  border:1px solid var(--line); border-radius:7px; padding:6px 9px; cursor:pointer }
+#gap-fields .gap-choices label:has(:checked) { border-color:color-mix(in srgb,var(--accent) 32%,transparent); color:var(--accent); background:var(--tint) }
+#gap-fields .gap-choices label:hover { border-color:var(--accent) }
+#qc-gaps #gap-fields input[type=checkbox] { flex:none; accent-color:var(--accent); margin:0; width:13px; height:13px; padding:0 }
+#gap-symbols { max-height:149px; overflow:auto; scrollbar-width:thin }
+#gap-form .gap-footer { border-top:1px solid var(--line); padding:12px var(--pad); font-size:13px; background:var(--panel); position:sticky; bottom:0 }
+#gap-validation { font-size:12px }
+@media(max-width:760px) {
+  #qc-gaps :is(#gap-jobs,#gap-rows) td { min-width:0; padding:0 }
+  #gap-fields .gap-dates { grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
+  #gap-fields .gap-dates .gap-buttons { grid-column:1/-1 }
+  #gap-fields .gap-buttons { justify-content:flex-start }
+  #gap-fields .gap-choices { gap:5px }
+  #gap-fields .gap-choices label { padding:8px 7px }
+  #qc-gaps #gap-jobs td:last-child { display:block; text-align:left }
+  #qc-gaps #gap-jobs td:last-child::before { display:none }
+  #gap-jobs .gap-buttons { justify-content:flex-start }
+  #gap-jobs .gap-buttons button { flex:1; min-width:76px; min-height:35px }
+  #gap-rows td:last-child { grid-column:1/-1 }
+}
+@media(max-width:530px) {
+  #gap-submit { width:100% }
+  #gap-fields .gap-dates { grid-template-columns:minmax(0,1fr) }
+  #gap-fields .gap-dates label { grid-template-columns:auto minmax(0,1fr); align-items:center }
+  #gap-details .qc-actions { gap:5px }
+}

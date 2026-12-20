@@ -44,6 +44,7 @@ COPY history.py insights.py research.py ./
 COPY backup.py ingress.py maintenance.py operations.py series_quality.py stream_quality.py ./
 COPY capacity.py cold_storage.py scrub.py ./
 COPY quality.py quality_calendar.py quality_evidence.py official.py trade_repair.py ./
+COPY gap_jobs.py telemetry.py diagnostics.py ./
 COPY alerts.py notifier.py workstation.py ./
 COPY lab.py performance.py replay.py ./
 COPY skills/nofx-futures-analysis/scripts ./skills/nofx-futures-analysis/scripts

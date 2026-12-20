@@ -24,6 +24,9 @@
 !quality.py
 !quality_calendar.py
 !quality_evidence.py
+!gap_jobs.py
+!telemetry.py
+!diagnostics.py
 !official.py
 !trade_repair.py
 !operations.py

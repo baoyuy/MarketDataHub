@@ -149,6 +149,10 @@ def database(path=None, initialize=False):
         _initialize_queue(connection)
         series_quality.initialize(connection)
         stream_quality.initialize(connection)
+        import telemetry
+        import gap_jobs
+        telemetry.initialize(connection)
+        gap_jobs.initialize(connection)
         import quality
         import trade_repair
         trade_repair.initialize(connection)
