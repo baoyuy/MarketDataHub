@@ -15,11 +15,14 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s 
 
 FROM python:3.13.11-slim-bookworm AS runtime
 
+LABEL io.marketdatahub.auth="embedded-v1"
+
 ARG APP_UID=10001
 ARG APP_GID=10001
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     MDH_DATA_DIR=/app/data \
+    MDH_ADMIN_DIR=/app/.mdh-admin/account \
     MDH_STATIC_DIR=/app/web \
     MDH_WEB_HOST=0.0.0.0 \
     MDH_WEB_PORT=8080 \
@@ -35,14 +38,17 @@ RUN apt-get update \
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --requirement requirements.txt
-COPY archive.py archive_metrics.py bridge.py collector.py compaction.py container_health.py health.py releases.py storage.py verifier.py web.py ./
+COPY admin.py atomic_file.py archive.py archive_metrics.py bridge.py collector.py compaction.py container_health.py health.py releases.py storage.py verifier.py web.py ./
 COPY skills/nofx-futures-analysis/scripts ./skills/nofx-futures-analysis/scripts
 COPY web ./web
 COPY --from=charts /src/node_modules/lightweight-charts/LICENSE ./node_modules/lightweight-charts/
 COPY --from=charts /src/node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.js ./node_modules/lightweight-charts/dist/
 COPY --from=stream-builder /out/stream ./bin/stream
-RUN mkdir -p /app/data \
-    && chown -R marketdatahub:marketdatahub /app/data \
+# Only Web mounts this volume. Its running UID creates the private 0700 account directory.
+RUN mkdir -p /app/data /app/.mdh-admin \
+    && chown marketdatahub:marketdatahub /app/data \
+    && chown marketdatahub:10001 /app/.mdh-admin \
+    && chmod 1770 /app/.mdh-admin \
     && chmod 0755 /app/bin/stream
 
 ARG MDH_REVISION=""

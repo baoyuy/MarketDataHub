@@ -10,10 +10,12 @@ import socket
 import sqlite3
 import time
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import admin
 import archive_metrics
 import releases
 from storage import (MAX_WATCH, WIDTH, add_watch, archive_status, configured_watchlist,
@@ -28,7 +30,19 @@ SYMBOL = re.compile(r'[A-Z0-9]{1,32}USDT')
 FRAMES = (*WIDTH, 'spot_1m', 'spot_5m')
 CHARTS = ROOT/'node_modules/lightweight-charts'
 STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates.js', 'mark.svg'}
+LOGIN_FILES = {'/login': 'login.html', '/login.css': 'login.css', '/login.js': 'login.js'}
+HOST = re.compile(r'([a-z0-9.-]{1,253}|\[::1\])(?::[0-9]{1,5})?')
 UPDATE_SOCKET = '/run/mdh-updater/control.sock'
+UPDATE_TOKEN = Path('/run/mdh-updater/web.token')
+
+
+def update_token():
+    try:
+        token = UPDATE_TOKEN.read_text(encoding='ascii').strip()
+        if re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+            return token
+    except (OSError, UnicodeError):
+        pass  # A normal deployment without the optional host updater.
 
 
 def updater_request(**request):
@@ -44,14 +58,16 @@ def updater_request(**request):
 
 def version_info(check=None):
     current = releases.current()
-    result = dict(current=current, enabled=False, history=[], operation=None)
+    result = dict(current=current, enabled=False, history=[], operation=None, admin=True, oneClick=False)
     if check in ('1', 'force'):
         result.update(releases.check(current['revision'], force=check == 'force'))
     if current['revision']:
         try:
             code, info = updater_request(action='status')
             if code == 200:
-                result.update(enabled=info['enabled'], history=info['history'], operation=info['operation'])
+                enabled = info['enabled'] is True
+                result.update(enabled=enabled, history=info['history'], operation=info['operation'],
+                              oneClick=enabled and bool(update_token()))
         except (OSError, ValueError, TypeError, KeyError):
             pass  # No socket is the normal, read-only deployment.
     return result
@@ -371,9 +387,10 @@ def candle_rows(symbol, frame='5m', limit=120, data=DEFAULT_DATA):
 
 class DashboardHandler(BaseHTTPRequestHandler):
     server_version = 'MarketDataHub/2.0'
+    timeout = 15
 
-    def log_message(self, format, *args):
-        print('%s - %s' % (self.address_string(), format % args), flush=True)
+    def log_message(self, *args):
+        pass  # Never log request lines, cookies or user-supplied credentials.
 
     @property
     def data_dir(self):
@@ -386,35 +403,124 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def end_headers(self):
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
-        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Referrer-Policy', 'same-origin')
         self.send_header('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; "
-                         "frame-ancestors 'none'; style-src 'self'; img-src 'self' data:; connect-src 'self'")
+                         "frame-ancestors 'none'; form-action 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'")
         super().end_headers()
 
-    def send_bytes(self, body, content_type, status=HTTPStatus.OK, cache='no-store'):
+    def send_bytes(self, body, content_type, status=HTTPStatus.OK, *, cookie=None):
         self.send_response(status)
-        self.send_header('Content-Type', content_type)
-        self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', cache)
+        if status != HTTPStatus.NO_CONTENT:
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(body)))
+        if status == HTTPStatus.TOO_MANY_REQUESTS:
+            self.send_header('Retry-After', '60')
+        if cookie is not None:
+            flags = 'HttpOnly; SameSite=Lax' + ('' if self.local else '; Secure')
+            self.send_header('Set-Cookie', f'{self.cookie_name}={cookie}; Path=/; '
+                             f'Max-Age={admin.LIFETIME if cookie else 0}; {flags}')
+        self.send_header('Cache-Control', 'no-store')
         self.end_headers()
-        if self.command != 'HEAD':
+        if self.command != 'HEAD' and body:
             self.wfile.write(body)
 
-    def send_json(self, payload, status=HTTPStatus.OK):
+    def send_json(self, payload, status=HTTPStatus.OK, *, cookie=None):
         body = json.dumps(payload, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
-        self.send_bytes(body, 'application/json; charset=utf-8', status)
+        self.send_bytes(body, 'application/json; charset=utf-8', status, cookie=cookie)
 
     def send_error_json(self, status, message):
         self.send_json({'error': message}, status)
 
-    def do_HEAD(self):
-        self.do_GET()
+    def payload(self, limit=4096):
+        length = int(self.headers.get('Content-Length', '0'))
+        if (self.headers.get_content_type() != 'application/json' or not 0 < length <= limit
+                or self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1):
+            raise ValueError
+        payload = json.loads(self.rfile.read(length))
+        if not isinstance(payload, dict):
+            raise ValueError
+        return payload
+
+    def login(self):
+        data = self.payload()
+        if (set(data) not in ({'username', 'password'}, {'username', 'password', 'newPassword'})
+                or not all(isinstance(value, str) and len(value) <= 128 for value in data.values())):
+            raise ValueError
+        status, session = self.server.sessions.login(data['username'], data['password'],
+                                                     data.get('newPassword'), host=self.host)
+        self.send_json({'ok': status == 200}, status, cookie=session)
+
+    def serve_login(self, path):
+        file = self.static_dir/LOGIN_FILES[path]
+        content = file.read_bytes()
+        if path == '/login':
+            credentials = self.server.sessions.credentials()
+            if not credentials:
+                content = content.replace(b'<body>', b'<body data-unconfigured>', 1)
+            elif credentials[2]:
+                content = content.replace(b'<body>', b'<body data-initial>', 1)
+        self.send_bytes(content, mimetypes.guess_type(file.name)[0]+'; charset=utf-8')
+
+    def session(self):
+        try:
+            cookie = SimpleCookie(self.headers.get('Cookie', '')).get(self.cookie_name)
+            return cookie.value if cookie else None
+        except CookieError:
+            return None
+
+    def dispatch(self, request):
+        # Every route, including future APIs, requires a session unless listed here.
+        read = self.command in ('GET', 'HEAD')
+        path = request.path
+        if read and path == '/healthz':
+            return self.send_json({'status': 'ok', 'time': now_ms()})
+        self.host = self.headers.get('Host', '').lower()
+        host = HOST.fullmatch(self.host)
+        if (not host or len(self.headers.get_all('Host', [])) != 1
+                or self.server.admin_host and self.host != self.server.admin_host):
+            return self.send_error_json(HTTPStatus.FORBIDDEN, '无效的访问地址。')
+        self.local = host[1] in ('localhost', '127.0.0.1', '[::1]')
+        self.cookie_name = 'mdh-admin' if self.local else admin.COOKIE
+        if read and path in LOGIN_FILES:
+            return self.serve_login(path)
+        if not read:
+            origin = self.headers.get('Origin')
+            if ((origin != 'https://'+self.host and not (self.local and origin == 'http://'+self.host))
+                    or self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin'):
+                return self.send_error_json(HTTPStatus.FORBIDDEN, '请通过同源 HTTPS 或本机地址操作。')
+        if self.command == 'POST' and path == '/login':
+            return self.login()
+        logout = self.command == 'POST' and path == '/logout'
+        if not self.server.sessions.valid(self.session(), logout=logout, host=self.host):
+            if read and path in ('/', '/index.html'):
+                self.send_response(HTTPStatus.FOUND)
+                self.send_header('Location', '/login')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                return
+            return self.send_error_json(HTTPStatus.UNAUTHORIZED, '请登录管理员账号。')
+        if logout:
+            return self.send_json({'ok': True}, cookie='')
+        if read:
+            return self.read_route(request)
+        if self.command == 'POST':
+            return self.post_route(request)
+        return self.delete_route(request)
 
     def do_GET(self):
-        request = urlparse(self.path)
         try:
-            if request.path == '/healthz':
-                return self.send_json({'status': 'ok', 'time': now_ms()})
+            return self.dispatch(urlparse(self.path))
+        except (ValueError, TypeError, RecursionError):
+            self.send_error_json(HTTPStatus.BAD_REQUEST, '请求格式不正确。')
+        except OSError:
+            self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '服务暂不可用。')
+
+    do_HEAD = do_POST = do_DELETE = do_GET
+
+    def read_route(self, request):
+        try:
+            if request.path == '/api/session':
+                return self.send_bytes(b'', '', HTTPStatus.NO_CONTENT)
             if request.path == '/api/version':
                 return self.send_json(version_info(parse_qs(request.query).get('check', [None])[0]))
             if request.path == '/api/overview':
@@ -447,69 +553,48 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, 'market data not ready')
 
-    def mutation_allowed(self):
-        origin = self.headers.get('Origin')
-        return not origin or urlparse(origin).netloc == self.headers.get('Host')
-
-    def do_POST(self):
-        request = urlparse(self.path)
+    def post_route(self, request):
         if request.path == '/api/version':
-            return self.request_update()
+            return self.request_update(request.query)
         if request.path != '/api/watchlist':
             return self.send_error_json(HTTPStatus.NOT_FOUND, 'API endpoint not found')
-        if not self.mutation_allowed():
-            return self.send_error_json(HTTPStatus.FORBIDDEN, 'cross-origin mutation rejected')
+        payload = self.payload()
+        if set(payload) != {'symbol'} or not isinstance(payload['symbol'], str):
+            raise ValueError
         try:
-            length = int(self.headers.get('Content-Length', '0'))
-            if not 0 < length <= 4096:
-                raise ValueError('invalid body')
-            payload = json.loads(self.rfile.read(length))
-            symbol = str(payload['symbol']).strip().upper().replace('/', '')
+            symbol = payload['symbol'].strip().upper().replace('/', '')
             self.send_json(update_watch(self.data_dir, symbol, now=now_ms()), HTTPStatus.CREATED)
         except FileNotFoundError:
             self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, 'market data not ready')
-        except (ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
+        except ValueError as error:
             self.send_error_json(HTTPStatus.BAD_REQUEST, str(error) or 'invalid request')
         except (OSError, sqlite3.Error):
             self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, 'watchlist update failed')
 
-    def request_update(self):
-        try:
-            origin = urlparse(self.headers.get('Origin', ''))
-            local = origin.scheme == 'http' and origin.hostname in ('localhost', '127.0.0.1', '::1')
-            if (not origin.netloc or origin.netloc != self.headers.get('Host')
-                    or (origin.scheme != 'https' and not local)
-                    or self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin'):
-                return self.send_error_json(HTTPStatus.FORBIDDEN, '请通过同源 HTTPS 或本机地址操作。')
-            length = int(self.headers.get('Content-Length', '0'))
-            if self.headers.get_content_type() != 'application/json' or not 0 < length <= 512:
-                raise ValueError
-            payload = json.loads(self.rfile.read(length))
-            if (not isinstance(payload, dict) or set(payload) != {'action', 'revision'}
-                    or payload['action'] not in ('update', 'rollback')
-                    or not isinstance(payload['revision'], str) or not releases.REVISION.fullmatch(payload['revision'])):
-                raise ValueError
-        except (ValueError, TypeError, RecursionError):
+    def request_update(self, query):
+        payload = self.payload(512)
+        if (query or set(payload) != {'action', 'revision'} or payload['action'] not in ('update', 'rollback')
+                or not isinstance(payload['revision'], str) or not releases.REVISION.fullmatch(payload['revision'])):
             return self.send_error_json(HTTPStatus.BAD_REQUEST, '更新请求格式不正确。')
-        token = self.headers.get('X-MDH-Token', '')
-        if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
-            return self.send_error_json(HTTPStatus.FORBIDDEN, '更新口令无效。')
-        revision = releases.current()['revision']
-        if revision:
+        if self.headers.get('X-MDH-Action') != payload['action'] or 'X-MDH-Token' in self.headers:
+            return self.send_error_json(HTTPStatus.FORBIDDEN, '请通过版本菜单操作。')
+        state = version_info()
+        token = update_token() if state['oneClick'] else None
+        if token:
             try:
-                code, result = updater_request(**payload, current=revision, token=token)
-                return self.send_json(result, code)
+                code, result = updater_request(**payload, current=state['current']['revision'], token=token)
+                if code == 202:
+                    return self.send_json({'operation': result['operation']}, code)
+                if code == 409:
+                    return self.send_error_json(code, result['error'])
             except (OSError, ValueError, TypeError, KeyError):
                 pass
         self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '更新器不可用，请检查部署机和任务状态。')
 
-    def do_DELETE(self):
-        request = urlparse(self.path)
+    def delete_route(self, request):
         match = re.fullmatch(r'/api/watchlist/([A-Z0-9]+USDT)', request.path)
         if not match:
             return self.send_error_json(HTTPStatus.NOT_FOUND, 'API endpoint not found')
-        if not self.mutation_allowed():
-            return self.send_error_json(HTTPStatus.FORBIDDEN, 'cross-origin mutation rejected')
         try:
             self.send_json(update_watch(self.data_dir, match.group(1), remove=True))
         except FileNotFoundError:
@@ -533,15 +618,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not path.is_file():
             return self.send_error_json(HTTPStatus.NOT_FOUND, 'not found')
         mime = mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
-        self.send_bytes(path.read_bytes(), mime, cache='no-cache')
+        self.send_bytes(path.read_bytes(), mime)
 
 
 class DashboardServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, data_dir, static_dir):
+    def __init__(self, address, data_dir, static_dir, *, admin_dir=None):
         self.data_dir = Path(data_dir)
         self.static_dir = Path(static_dir)
+        self.admin_host = os.environ.get('MDH_ADMIN_HOST', '').lower()
+        if self.admin_host and not HOST.fullmatch(self.admin_host):
+            raise ValueError('MDH_ADMIN_HOST 只填写域名和非默认端口，不包含协议或路径。')
+        self.sessions = admin.Sessions(admin_dir or admin.admin_dir())
         super().__init__(address, DashboardHandler)
 
 

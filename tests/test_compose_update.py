@@ -28,6 +28,7 @@ class ComposeUpdateTests(unittest.TestCase):
         self.compose.docker = self.docker
         self.compose.file.write_text(updater.override(None))
         self.services = {}
+        self.volumes = {'hub-data': dict(name='hub_data'), 'hub-admin': dict(name='hub_admin')}
         self.containers = []
         for name in SERVICES:
             self.services[name] = dict(image=IMAGE+':latest', volumes=[
@@ -36,10 +37,16 @@ class ComposeUpdateTests(unittest.TestCase):
                       'com.docker.compose.service': name}
             self.containers.append(dict(Image=ID, Config=dict(Labels=labels), State=dict(Health=dict(Status='healthy')),
                                         Mounts=[dict(Name='hub_data', Destination='/app/data', Type='volume', RW=True)]))
-        self.services['web']['volumes'].append(dict(type='bind', source=str(root/'.mdh-updater/run'),
-                                                   target=updater.SOCKET_DIR, read_only=True))
+        run = str(root/'.mdh-updater/run')
+        self.services['web']['volumes'].extend([
+            dict(type='volume', source='hub-admin', target='/app/.mdh-admin'),
+            dict(type='bind', source=run, target=updater.SOCKET_DIR, read_only=True)])
+        self.containers[-1]['Mounts'].extend([
+            dict(Name='hub_admin', Destination='/app/.mdh-admin', Type='volume', RW=True),
+            dict(Source=run, Destination=updater.SOCKET_DIR, Type='bind', RW=False)])
         self.image = dict(Id=ID, RepoDigests=[FOREIGN, PIN], Config={
-            'Labels': {'org.opencontainers.image.revision': SHA}, 'Env': ['MDH_REVISION='+SHA]})
+            'Labels': {'org.opencontainers.image.revision': SHA, 'io.marketdatahub.auth': 'embedded-v1'},
+            'Env': ['MDH_REVISION='+SHA]})
         self.pinned = deepcopy(self.image)
         self.missing = set()
         self.commands = []
@@ -47,7 +54,7 @@ class ComposeUpdateTests(unittest.TestCase):
     def docker(self, *args, **kwargs):
         self.commands.append(args)
         if args[:2] == ('compose', 'config'):
-            return json.dumps(dict(name='hub', services=self.services, volumes={'hub-data': dict(name='hub_data')}))
+            return json.dumps(dict(name='hub', services=self.services, volumes=self.volumes))
         if args[:2] == ('compose', 'ps'):
             return '\n'.join(SERVICES[:len(self.containers)])
         if args[:2] == ('container', 'inspect'):
@@ -83,6 +90,17 @@ class ComposeUpdateTests(unittest.TestCase):
         self.assertEqual(self.compose.prepare(SHA, PIN), PIN)
         self.assertIn(('pull', '--quiet', PIN), self.commands)
 
+    def test_login_is_required_before_updating_rolling_back_or_restoring_an_image(self):
+        spec = self.compose.config(None)
+        del self.image['Config']['Labels']['io.marketdatahub.auth']
+        self.pinned['Config']['Labels']['io.marketdatahub.auth'] = 'external'
+        for action, args in ((self.compose.prepare, (SHA, None)), (self.compose.prepare, (SHA, PIN)),
+                             (self.compose.running, (SHA, spec, None)), (self.compose.switch, (PIN, SHA, spec))):
+            with self.subTest(action=action, args=args), self.assertRaisesRegex(updater.Refused, '内置管理员登录'):
+                action(*args)
+        self.assertEqual(self.compose.file.read_text(), updater.override(None))
+        self.assertFalse(any(cmd[:2] == ('compose', 'up') for cmd in self.commands))
+
     def test_running_requires_matching_healthy_containers_and_actual_mounts(self):
         spec = self.compose.config(None)
         self.assertEqual(self.compose.running(SHA, spec, None), PIN)
@@ -90,7 +108,9 @@ class ComposeUpdateTests(unittest.TestCase):
         for obj, key, value in [(web, 'Image', 'other'), (web['Config']['Labels'], 'com.docker.compose.service', 'verifier'),
                                 (web['Config']['Labels'], 'com.docker.compose.project', 'other'),
                                 (web['State']['Health'], 'Status', 'starting'), (web['Mounts'][0], 'RW', False),
-                                (web['Mounts'][0], 'Name', 'wrong'), (self.pinned, 'Id', 'other')]:
+                                (web['Mounts'][0], 'Name', 'wrong'), (web['Mounts'][1], 'RW', False),
+                                (web['Mounts'][1], 'Name', 'hub_data'), (web['Mounts'][2], 'RW', True),
+                                (self.containers[0], 'Mounts', web['Mounts']), (self.pinned, 'Id', 'other')]:
             with self.subTest(field=key), patch.dict(obj, {key: value}):
                 with self.assertRaises(updater.Refused):
                     self.compose.running(SHA, spec, PIN)
@@ -103,7 +123,7 @@ class ComposeUpdateTests(unittest.TestCase):
         with self.assertRaises(updater.Refused):
             self.compose.config(None)
         self.compose.file.write_text(updater.override(None))
-        data, socket = self.services['web']['volumes']
+        data, _, socket = self.services['web']['volumes']
         socket['read_only'] = False
         with self.assertRaises(updater.Refused):
             self.compose.config(None)
@@ -111,6 +131,22 @@ class ComposeUpdateTests(unittest.TestCase):
         data['source'] = 'other'
         with self.assertRaises(updater.Refused):
             self.compose.config(None)
+
+    def test_private_volumes_must_be_distinct_and_only_mounted_in_web(self):
+        web = self.services['web']
+        data, admin, socket = web['volumes']
+        collector = self.services['collector']
+        for obj, key, value in [(admin, 'type', 'bind'), (admin, 'read_only', True), (admin, 'source', 'hub-data'),
+                                (self.volumes['hub-admin'], 'name', 'hub_data'), (web, 'volumes', [data, socket]),
+                                (collector, 'volumes', [data, dict(admin, target='/other')]),
+                                (collector, 'volumes', [data, socket])]:
+            with self.subTest(field=key), patch.dict(obj, {key: value}), self.assertRaises(updater.Refused):
+                self.compose.config(None)
+        web['volumes'].pop()
+        self.assertEqual(self.compose.config(None, initial=True)[3], 'hub_admin')
+        web['volumes'].pop()
+        with self.assertRaises(updater.Refused):
+            self.compose.config(None, initial=True)
 
     def test_bind_mount_must_not_expose_deployment_files_or_updater_state(self):
         for folder in ('data', '.', '.mdh-updater'):

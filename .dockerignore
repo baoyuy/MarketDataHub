@@ -5,6 +5,8 @@
 !cmd/stream/main.go
 !package.json
 !package-lock.json
+!admin.py
+!atomic_file.py
 !bridge.py
 !archive.py
 !archive_metrics.py

@@ -7,9 +7,10 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import { chromium } from 'playwright-core';
+import { chromium, request } from 'playwright-core';
 
 const execFileAsync = promisify(execFile);
+const username = 'DemoUser42', password = ' local-test-only-password ', code = 'a'.repeat(32);
 
 async function seed(directory, symbol, value) {
   const folder = join(directory, 'klines', symbol);
@@ -30,26 +31,43 @@ async function seed(directory, symbol, value) {
   await writeFile(join(folder, '20250102T000000Z.json'), JSON.stringify(snapshot));
 }
 
-async function dashboard(context) {
-  const directory = await mkdtemp(join(tmpdir(), 'mdh-dashboard-'));
-  const server = spawn('python3', ['-Bu', 'web.py', '--data', directory, '--port', '0'], {
-    stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, MDH_REVISION: '' }
-  });
-  let browser;
+async function service(context, { initial = false } = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'mdh-dashboard-'));
+  const directory = join(root, 'data');
+  const env = { ...process.env, MDH_REVISION: '', MDH_ADMIN_DIR: join(root, 'admin'), MDH_ADMIN_USER: username, MDH_ADMIN_HOST: '' };
+  let server;
   context.after(async () => {
-    await browser?.close();
-    if (server.exitCode == null) {
+    if (server && server.exitCode == null) {
       const exited = once(server, 'exit');
       server.kill();
       await exited;
     }
-    await rm(directory, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(directory);
+  const setup = execFileAsync('python3', ['-B', 'admin.py', initial ? 'init' : 'set-password'], { env });
+  setup.child.stdin.end(initial ? code : password);
+  await setup;
+  server = spawn('python3', ['-Bu', 'web.py', '--data', directory, '--host', '127.0.0.1', '--port', '0'], {
+    stdio: ['ignore', 'pipe', 'inherit'], env
   });
   const lines = createInterface({ input: server.stdout });
   const [startup] = await Promise.race([once(lines, 'line'), once(server, 'exit').then(() => { throw new Error('Web server failed to start'); })]);
   const url = startup.match(/http:\/\/127\.0\.0\.1:\d+/)[0];
-  browser = await chromium.launch({ channel: 'chrome', headless: true });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const api = await request.newContext({ baseURL: url, extraHTTPHeaders: { Origin: url } });
+  context.after(() => api.dispose());
+  if (!initial) {
+    assert.equal((await api.post('/login', { data: { username, password } })).status(), 200);
+    assert.equal((await api.get('/api/session')).status(), 204);
+  }
+  return { api, url, directory };
+}
+
+async function dashboard(context, options) {
+  const { api, url, directory } = await service(context, options);
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  context.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, storageState: await api.storageState() });
   page.setDefaultTimeout(4500);
   return { page, url, directory };
 }
@@ -179,7 +197,7 @@ test('archive: disk warnings, merge counters, scoped profiles and usage views', 
 
 test('versions: local and offline checks do not claim current or offer privileged actions', { timeout: 15000 }, async (context) => {
   const { page, url } = await dashboard(context);
-  const data = await (await fetch(`${url}/api/version`)).json();
+  const data = await (await page.request.get(`${url}/api/version`)).json();
   assert.equal(data.current.version, '本地构建');
   const latest = { version: 'sha-aaaaaaa', revision: 'a'.repeat(40) };
   const queries = [];
@@ -211,19 +229,143 @@ test('versions: local and offline checks do not claim current or offer privilege
   assert.ok(await badge.evaluate((node) => node === document.activeElement));
 });
 
-test('versions: confirm update, reconnect after restart and authorize rollback', { timeout: 25000 }, async (context) => {
+test('admin: activate a custom account, log out and sign back in on mobile', { timeout: 15000 }, async (context) => {
+  const { page, url } = await dashboard(context, { initial: true });
+  await page.setViewportSize({ width: 320, height: 640 });
+  const submissions = [];
+  page.on('request', (request) => {
+    if (request.url() === `${url}/login` && request.method() === 'POST') {
+      submissions.push({ origin: request.headers().origin, data: request.postDataJSON() });
+    }
+  });
+  await page.route('**/api/version?*', (route) => route.continue({ url: `${url}/api/version` }));
+  async function enterUsername() {
+    const account = page.getByLabel('账号');
+    await page.locator('#username:focus').waitFor();
+    assert.ok(await account.isEditable());
+    assert.equal(await account.inputValue(), '');
+    assert.ok(await account.evaluate((field) => field.validity.valueMissing));
+    assert.equal(await account.getAttribute('autocomplete'), 'username');
+    await account.fill(username);
+  }
+  await page.goto(url);
+  assert.equal(page.url(), `${url}/login`);
+  await enterUsername();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.getByLabel('首次登录码').fill(code);
+  await page.getByLabel('设置登录密码').fill(password);
+  await page.getByLabel('确认密码').fill('different');
+  await page.getByRole('button', { name: '设置密码并登录' }).click();
+  await page.getByText('两次输入的密码不一致。').waitFor();
+  assert.equal(submissions.length, 0);
+  await page.getByLabel('确认密码').fill(password);
+  await page.getByLabel('确认密码').press('Enter');
+  await page.waitForURL(`${url}/`);
+  assert.equal((await page.request.get(`${url}/api/session`)).status(), 204);
+  await page.locator('#version-toggle').click();
+  const [logout] = await Promise.all([
+    page.waitForResponse(`${url}/logout`),
+    page.getByRole('button', { name: '退出登录' }).click()
+  ]);
+  assert.equal(logout.request().method(), 'POST');
+  assert.equal(logout.request().headers().origin, url);
+  assert.equal(logout.status(), 200);
+  await page.waitForURL(`${url}/login`);
+  assert.equal((await page.request.get(`${url}/api/session`)).status(), 401);
+  await enterUsername();
+  assert.equal(await page.locator('#password').getAttribute('autocomplete'), 'current-password');
+  await page.locator('#password').fill(password);
+  await page.locator('#password').press('Enter');
+  await page.waitForURL(`${url}/`);
+  assert.equal((await page.request.get(`${url}/api/session`)).status(), 204);
+  assert.deepEqual(submissions, [
+    { origin: url, data: { username, password: code, newPassword: password } },
+    { origin: url, data: { username, password } }
+  ]);
+  assert.ok(!await page.evaluate((values) => values.some((value) =>
+    JSON.stringify([localStorage, sessionStorage]).includes(value)), [username, password, code]));
+});
+
+test('versions: direct or partially configured servers cannot offer updates or rollbacks', { timeout: 15000 }, async (context) => {
+  const { page, url } = await dashboard(context);
+  const current = { version: 'v1.0.0', revision: 'a'.repeat(40) };
+  const latest = { version: 'v1.0.1', revision: 'b'.repeat(40) };
+  const data = { current, enabled: true, history: [current], latest, status: 'available' };
+  await page.route('**/api/version*', (route) => route.fulfill({ json: data }));
+  const logout = page.getByRole('button', { name: '退出登录' });
+  for (const flags of [{}, { oneClick: true }, { admin: true, oneClick: false }, { admin: true, oneClick: 'true' }]) {
+    Object.assign(data, flags);
+    await page.goto(url);
+    await page.locator('#version-toggle').click();
+    await page.getByText('发现新版本 v1.0.1').waitFor();
+    assert.ok(await page.locator('#version-install').isHidden());
+    assert.ok(await page.locator('#version-history').isHidden());
+    assert.equal(await page.locator('#version-list button').count(), 0);
+    assert.equal(await logout.isVisible(), flags.admin === true);
+    if (!flags.admin) await page.locator('#version-result').getByText(/管理员入口/).waitFor();
+  }
+});
+
+test('versions: logout stays available without the updater and reports errors before retry', { timeout: 15000 }, async (context) => {
+  const { page, url } = await dashboard(context);
+  await page.route('**/api/version*', (route) => route.fulfill({ status: 503 }));
+  await page.route('**/api/session', (route) => route.fulfill({ status: 204 }));
+  await page.route('**/login', (route) => route.fulfill({ body: 'login' }));
+  let attempts = 0;
+  await page.route('**/logout', (route) => {
+    const request = route.request();
+    assert.equal(request.method(), 'POST');
+    assert.equal(request.headers().origin, url);
+    assert.equal(request.headers()['content-type'], 'application/json');
+    assert.deepEqual(request.postDataJSON(), {});
+    attempts++;
+    return route.fulfill({ status: attempts === 1 ? 503 : 200, json: {} });
+  });
+  await page.goto(url);
+  await page.locator('#version-toggle').click();
+  await page.getByRole('button', { name: '退出登录' }).click();
+  assert.equal(attempts, 1);
+  await page.getByRole('button', { name: '退出失败，请重试' }).click();
+  await page.waitForURL(`${url}/login`);
+  assert.equal(attempts, 2);
+});
+
+test('versions: expired admin sessions return to login on focus, check, update or logout', { timeout: 15000 }, async (context) => {
+  const { page, url } = await dashboard(context);
+  const current = { version: 'v1.0.0', revision: 'a'.repeat(40) };
+  const latest = { version: 'v1.0.1', revision: 'b'.repeat(40) };
+  const data = { current, latest, status: 'available', enabled: true, admin: true, oneClick: true };
+  let expired = false;
+  await page.route('**/login', (route) => route.fulfill({ body: 'login' }));
+  await page.route('**/api/version*', (route) => route.fulfill(expired ? { status: 401 } : { json: data }));
+  await page.route('**/api/session', (route) => route.fulfill({ status: expired ? 401 : 204 }));
+  await page.route('**/logout', (route) => route.fulfill({ status: 401 }));
+  for (const action of ['focus', '检查更新', '立即更新', '退出登录']) {
+    expired = false;
+    await page.goto(url);
+    await page.locator('#version-toggle').click();
+    await page.getByRole('button', { name: '立即更新' }).waitFor();
+    expired = true;
+    if (action === 'focus') await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    else await page.getByRole('button', { name: action }).click();
+    await page.waitForURL(`${url}/login`);
+  }
+});
+
+test('versions: one-click update, safe retry, reconnect and confirm rollback without a password', { timeout: 25000 }, async (context) => {
   const { page, url } = await dashboard(context);
   const old = { version: 'v1.0.0', revision: 'a'.repeat(40) };
   const latest = { version: 'sha-bbbbbbb', revision: 'b'.repeat(40), url: 'https://github.com/baoyuy/MarketDataHub/actions/runs/1' };
-  const data = { current: old, enabled: true, history: [], latest, status: 'available', operation: null };
-  const token = 'x'.repeat(43), posts = [];
+  const data = { current: old, enabled: true, admin: true, oneClick: true, history: [], latest, status: 'available', operation: null };
+  const posts = [];
   let reconnect = false;
   await page.route('**/api/version*', (route) => {
     const request = route.request();
     if (request.method() === 'POST') {
       assert.equal(request.headers().origin, url);
-      posts.push([request.postDataJSON(), request.headers()['x-mdh-token']]);
-      if (posts.length === 1) return route.fulfill({ status: 403, json: { error: '更新口令无效。' } });
+      assert.equal(request.headers()['x-mdh-token'], undefined);
+      posts.push([request.postDataJSON(), request.headers()['x-mdh-action']]);
+      if (posts.length === 1) return route.fulfill({ status: 503, json: { error: '更新器暂不可用。' } });
       const id = request.postDataJSON().action;
       data.operation = { id, state: 'running', message: '正在切换镜像' };
       reconnect = id === 'update';
@@ -242,47 +384,81 @@ test('versions: confirm update, reconnect after restart and authorize rollback',
     return route.fulfill({ json: data });
   });
   await page.goto(url);
-  const badge = page.locator('#version-toggle'), input = page.getByLabel('更新口令');
+  const badge = page.locator('#version-toggle'), install = page.getByRole('button', { name: '立即更新' });
   await badge.locator('.dot').waitFor();
   await page.setViewportSize({ width: 320, height: 640 });
   await badge.click();
   await page.getByText('发现新版本 sha-bbbbbbb').waitFor();
   assert.equal(await page.getByRole('link', { name: '查看发布' }).getAttribute('href'), latest.url);
-  await page.getByText('立即更新').click();
-  await input.fill(token);
-  const rect = await page.locator('#version-submit').boundingBox();
+  assert.equal(await page.locator('#version-panel input').count(), 0);
+  const rect = await install.boundingBox();
   assert.ok(rect.x >= 0 && rect.x + rect.width <= 320 && rect.y + rect.height <= 640);
-  await page.getByText('取消').click();
-  assert.equal(await input.inputValue(), '');
   assert.deepEqual(posts, []);
-  for (const attempt of ['wrong', token]) {
-    await page.getByText('立即更新').click();
-    await input.fill(attempt);
-    await page.getByText('确认更新').click();
-    if (attempt !== token) await page.getByText(/更新口令无效/).waitFor();
-    assert.equal(await input.inputValue(), '');
-  }
+  await install.click();
+  await page.getByText(/更新器暂不可用/).waitFor();
+  assert.equal(posts.length, 1);
+  // Two synchronous events must not dispatch two requests, including while polling.
+  await install.evaluate((button) => { button.click(); button.click(); });
   await page.getByText('正在切换镜像').waitFor();
+  assert.equal(posts.length, 2);
+  assert.ok(await page.locator('#version-check').isDisabled());
+  await badge.click();
+  await badge.click();
+  assert.ok(await install.isHidden());
   await page.getByText(/等待服务恢复连接/).waitFor();
   await badge.getByText(latest.version).waitFor({ timeout: 10000 });
   await badge.click();
   await page.getByText('已是最新版本').waitFor();
   assert.ok(await page.locator('#version-ok').isVisible());
   await page.getByText('版本回退').click();
-  await page.getByText('回退到 v1.0.0', { exact: true }).click();
-  await input.fill(token);
+  const rollback = page.getByRole('button', { name: '回退到 v1.0.0', exact: true });
+  await rollback.click();
+  await page.getByText('取消').click();
+  assert.equal(posts.length, 2);
+  await rollback.click();
   await page.getByText('确认回退').click();
   await page.getByText('回退失败，已自动恢复').waitFor();
   assert.deepEqual(posts, [
-    [{ action: 'update', revision: latest.revision }, 'wrong'],
-    [{ action: 'update', revision: latest.revision }, token],
-    [{ action: 'rollback', revision: old.revision }, token]
+    [{ action: 'update', revision: latest.revision }, 'update'],
+    [{ action: 'update', revision: latest.revision }, 'update'],
+    [{ action: 'rollback', revision: old.revision }, 'rollback']
   ]);
-  assert.ok(!await page.evaluate((secret) => JSON.stringify([localStorage, sessionStorage]).includes(secret), token));
+});
+
+test('versions: mixed deployment with old HTML never prompts for credentials or retries a dropped POST', { timeout: 15000 }, async (context) => {
+  const { page, url } = await dashboard(context);
+  const old = { version: 'v1.0.0', revision: 'a'.repeat(40) };
+  const latest = { version: 'sha-bbbbbbb', revision: 'b'.repeat(40) };
+  const data = { current: old, enabled: true, admin: true, oneClick: true, history: [old], latest, status: 'available', operation: null };
+  await page.route(`${url}/`, async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace('<strong id="version-target">',
+      '<label class="field"><input id="version-token" type="password" required></label><strong id="version-target">');
+    return route.fulfill({ response, body });
+  });
+  let attempts = 0;
+  await page.route('**/api/version*', (route) => {
+    if (route.request().method() === 'POST') {
+      attempts += 1;
+      data.operation = { id: 'active', state: 'running', message: '正在拉取镜像' };
+      return route.abort();
+    }
+    return route.fulfill({ json: data });
+  });
+  await page.goto(url);
+  await page.locator('#version-toggle').click();
+  await page.getByText('版本回退').click();
+  await page.getByText('回退到 v1.0.0', { exact: true }).click();
+  assert.equal(await page.locator('#version-panel input').count(), 0);
+  await page.getByText('取消').click();
+  await page.getByText('立即更新').click();
+  await page.getByText('正在拉取镜像').waitFor();
+  assert.equal(attempts, 1);
+  assert.ok(await page.locator('#version-install').isHidden());
 });
 
 test('watchlist API: permanent add, validation and removal', { timeout: 15000 }, async (context) => {
-  const directory = await mkdtemp(join(tmpdir(), 'mdh-watchlist-'));
+  const { api, directory } = await service(context);
   const seedCode = `
 import sys
 from pathlib import Path
@@ -292,29 +468,15 @@ storage.put(db, '', 'perpetuals', 1800000000000, ['BTCUSDT', 'ADAUSDT'])
 db.commit()
 db.close()
 `;
-  await execFileAsync('python3', ['-c', seedCode, directory]);
-  const server = spawn('python3', ['-Bu', 'web.py', '--data', directory, '--port', '0'], { stdio: ['ignore', 'pipe', 'inherit'] });
-  context.after(async () => {
-    if (server.exitCode == null) {
-      const exited = once(server, 'exit');
-      server.kill();
-      await exited;
-    }
-    await rm(directory, { recursive: true, force: true });
-  });
-  const lines = createInterface({ input: server.stdout });
-  const [startup] = await once(lines, 'line');
-  const url = startup.match(/http:\/\/127\.0\.0\.1:\d+/)[0];
-  let response = await fetch(`${url}/api/watchlist`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ symbol: 'ADAUSDT' }) });
-  assert.equal(response.status, 201);
+  await execFileAsync('python3', ['-B', '-c', seedCode, directory]);
+  let response = await api.post('/api/watchlist', { data: { symbol: 'ADAUSDT' } });
+  assert.equal(response.status(), 201);
   let payload = await response.json();
   assert.ok(payload.symbols.some((item) => item.symbol === 'ADAUSDT'));
-  response = await fetch(`${url}/api/watchlist`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ symbol: 'FAKEUSDT' }) });
-  assert.equal(response.status, 400);
-  response = await fetch(`${url}/api/watchlist/ADAUSDT`, { method: 'DELETE' });
-  assert.equal(response.status, 200);
+  response = await api.post('/api/watchlist', { data: { symbol: 'FAKEUSDT' } });
+  assert.equal(response.status(), 400);
+  response = await api.delete('/api/watchlist/ADAUSDT');
+  assert.equal(response.status(), 200);
   payload = await response.json();
   assert.ok(!payload.symbols.some((item) => item.symbol === 'ADAUSDT'));
 });

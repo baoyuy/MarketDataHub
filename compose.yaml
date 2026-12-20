@@ -14,7 +14,7 @@ x-app: &app
     - /tmp:size=32m,mode=1777
   volumes:
     - ${MDH_DATA_PATH:-hub-data}:/app/data
-  environment:
+  environment: &app-environment
     TZ: Asia/Shanghai
     MDH_ARCHIVE_INTERVAL: ${MDH_ARCHIVE_INTERVAL:-5}
     MDH_ARCHIVE_BATCH: ${MDH_ARCHIVE_BATCH:-10000}
@@ -56,8 +56,15 @@ services:
   web:
     <<: *app
     command: ["python3", "-Bu", "web.py"]
+    # Also allow the data directory's custom UID to initialize the Web-only volume.
+    group_add: ["10001"]
+    environment:
+      <<: *app-environment
+      MDH_ADMIN_USER: ${MDH_ADMIN_USER:-admin}
+      MDH_ADMIN_HOST: ${MDH_ADMIN_HOST:-}
     volumes:
       - ${MDH_DATA_PATH:-hub-data}:/app/data
+      - hub-admin:/app/.mdh-admin
     ports:
       - "${MDH_WEB_BIND:-127.0.0.1}:${MDH_WEB_PORT:-8080}:8080"
     healthcheck:
@@ -69,3 +76,4 @@ services:
 
 volumes:
   hub-data:
+  hub-admin:

@@ -9,26 +9,28 @@
 ```sh
 docker compose build collector
 docker compose up -d --no-build --pull never
+docker compose exec web python3 -B admin.py set-password  # 仅首次设密或主动重置时执行
 docker compose ps
 ```
 
-打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)。首次启动需要等待公开行情回补。采集器需要能访问币安的合约和现货 REST、WebSocket 服务。部署到远端时，在本机用 `ssh -N -L 8080:127.0.0.1:8080 deploy@your-server` 建立隧道后再打开以上地址。
+打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)，用唯一管理员账号（默认 `admin`）和刚设置的密码登录。没有默认密码。首次启动需要等待公开行情回补。采集器需要能访问币安的合约和现货 REST、WebSocket 服务。部署到远端时，可用 `ssh -N -L 8080:127.0.0.1:8080 deploy@your-server` 建立隧道，或配置 [HTTPS 反向代理](#单管理员登录)。
 
-默认使用独立的 Docker 命名卷 `hub-data`，不接触仓库里的 `data/`。**已有 systemd 数据的服务器，请先阅读下方迁移步骤。** [Docker 部署与更新](#docker-部署)包含拉取 GHCR 镜像、保留数据及回滚说明。
+默认使用两个独立的 Docker 命名卷：`hub-data` 存放行情，`hub-admin` 只挂给 Web，存放管理员密码哈希。**从 v1.0.0/v1.0.1 或独立登录服务升级请先阅读[内置登录迁移步骤](#从旧版迁移到内置登录)，首次切换不能只更新镜像。** 已有 systemd 采集数据的服务器请先阅读[从旧服务迁移](#从旧服务迁移)。
 
 ## Web 仪表盘
 
 - **行情总览**：点击合约名或搜索图标切换币种。在 5m、15m、1h、4h、日线间切换，可缩放、拖动、展开图表、查看十字线读数、均线和成交量。价格栏是最新报价，图表只使用已收盘 K 线。盘口支持买卖双边和单边视图。
 - **预测核验**：最近十条正式预测、三个周期的成绩和到期状态。规则估计与历史准确率分开显示，未核验的预测不计入准确率。没有正式预测时，首页展示各周期最近一根已收盘 K 线的涨跌幅。
 - **系统状态**：查看采集与核验心跳、失败任务、SQLite 文件大小、Parquet 归档量和各周期覆盖。可在页面永久新增或移除关注合约，保存后采集器会自动重连，无需重启容器。行情每 15 秒刷新，时间为北京时间。
-- **版本与更新**：点击左上角品牌下方的版本号，检查新镜像、查看对应的 GitHub 构建。启用[在线更新](#在线更新)后可确认升级或回退；未启用时显示手动 Docker 步骤。
+- **版本与更新**：点击左上角品牌下方的版本号，检查新镜像、查看对应的 GitHub 构建。启用[在线更新](#在线更新)后，管理员可一键升级、确认回退或退出登录；未启用时显示手动 Docker 步骤。
 
-页面支持深浅主题及手机布局，图表使用 [TradingView Lightweight Charts™](https://www.tradingview.com/)，脚本随镜像提供，不依赖外部 CDN。Web 只写永久关注配置，不生成或修改预测和行情记录；未挂载数据库时仍可浏览本地历史快照。页面本身没有身份认证，默认只绑定宿主机回环地址；对外提供访问时必须通过带认证和 HTTPS 的反向代理，否则任何能访问页面的人都可以修改关注列表。
+页面支持深浅主题及手机布局，图表使用 [TradingView Lightweight Charts™](https://www.tradingview.com/)，脚本随镜像提供，不依赖外部 CDN。Web 对行情数据只写永久关注配置，不生成或修改预测和行情记录；未挂载数据库时仍可浏览本地历史快照。**登录页和会话校验随 Web 一起打包，无需额外的登录服务。**
 
 只在本机浏览已有快照（不启动行情采集）：
 
 ```sh
 npm ci --ignore-scripts
+python3 -B admin.py set-password  # 仅首次设置，本机凭据保存在 .mdh-admin/，与 Docker 卷独立
 python3 -B web.py
 ```
 
@@ -127,12 +129,11 @@ docker compose ps
 docker compose logs --tail=100 collector verifier web
 docker compose exec -T collector python3 -B health.py
 curl --fail http://127.0.0.1:8080/healthz
-curl --fail http://127.0.0.1:8080/api/overview
 ```
 
-`/healthz` 只表示 HTTP 服务可响应。`/api/overview` 中的 `services.collector.failed` 列出失败任务，`waiting` 表示交易所尚未发布该批统计，`restBackoff` 为限频剩余秒数；`archive` 提供待写行数、有效分片、行数、大小和最近错误。核验器心跳应小于 90 秒。`/api/overview?coverage=1` 提供覆盖统计，以及 `archive.storage` 和 `archive.compaction`。不要手工修改判分数据。
+`/healthz` 只表示 HTTP 服务可响应，不代表已设密。登录后打开 `/api/overview`，其中的 `services.collector.failed` 列出失败任务，`waiting` 表示交易所尚未发布该批统计，`restBackoff` 为限频剩余秒数；`archive` 提供待写行数、有效分片、行数、大小和最近错误。核验器心跳应小于 90 秒。`/api/overview?coverage=1` 提供覆盖统计，以及 `archive.storage` 和 `archive.compaction`。不要手工修改判分数据。
 
-永久关注 API 与页面使用同一来源：`GET /api/watchlist`、`POST /api/watchlist`（JSON `{"symbol":"ADAUSDT"}`）以及 `DELETE /api/watchlist/ADAUSDT`。接口只接受同源请求并校验当前 USDT 永续合约，但不代替身份认证。
+永久关注 API 与页面使用同一来源：`GET /api/watchlist`、`POST /api/watchlist`（JSON `{"symbol":"ADAUSDT"}`）以及 `DELETE /api/watchlist/ADAUSDT`。均需要管理员会话，写入还要求同源 `Origin` 并校验当前 USDT 永续合约。
 
 ### 从 GitHub Container Registry 更新
 
@@ -152,19 +153,46 @@ docker compose up -d --no-build --pull never --wait
 docker compose ps
 ```
 
-私有包需先在部署机用 `read:packages` 权限登录 `docker login ghcr.io`。回滚时把 `MDH_IMAGE` 改回上一次的固定版本，确认数据格式兼容后重复上述命令。镜像更新和回滚都不会清空数据卷。
+首次部署还要按下节设密；后续更新保留原来的卷，不必重复设置。回滚时把 `MDH_IMAGE` 改回上一次的固定版本，确认数据格式和内置登录兼容后重复上述命令。不要把不含登录的旧镜像直接接到公网反向代理。
 
 发布正式版本时，在同一次推送中提交 `main` 和对应的 `vX.Y.Z` Git 标签（例如 `git push --atomic origin main refs/tags/v1.0.0`）。这样默认分支构建的 `latest` 和 `sha-<短提交号>` 也会显示该版本号，标签构建仅发布版本镜像。未打标签的新提交仍显示短提交号。
 
+### 单管理员登录
+
+仓库中的 [登录页](web/login.html)、[会话管理](admin.py) 和 [Web 路由](web.py) 一起进入镜像。本机和公网使用同一套认证。除 `/healthz`、`/login` 及其脚本和样式外，所有页面、行情和管理接口默认都需要登录。没有密码时显示部署提示，不允许访客注册或抢占账号。
+
+1. 在不提交的 `.env` 中设置唯一用户名 `MDH_ADMIN_USER`（默认 `admin`，区分大小写）。公网部署请设置 `MDH_ADMIN_HOST=hub.example.com`，含非默认端口，不含协议或路径；设定后仅接受该 Host，容器内部健康检查除外。修改后重建 Web 使配置生效。
+2. 首次设密或忘记密码时，运行 `docker compose exec web python3 -B admin.py set-password`，交互输入两次 12–128 个字符的密码。**不要将密码写进源码、命令行参数、`.env` 或镜像**。Web 仅在专用卷 `hub-admin` 保存加盐哈希（`/app/.mdh-admin/account/password`，权限 0600）。将此卷与 `.env` 一并私密备份。重建、更新和回退保留卷及账号；重置密码立即撤销原会话。
+3. 保持 `MDH_WEB_BIND=127.0.0.1`。本机可用 HTTP 回环地址，公网使用专用 HTTPS 域名，按 [Nginx 反代示例](deploy/market-data-hub-web.conf) 转发给 Web。保留原 Host、Origin、Cookie 和 Set-Cookie，不缓存站点内容，不记录请求体或 Cookie。无需认证子请求、HTML 替换或独立登录进程。
+
+登录会话仅存在 Web 内存中，最长 12 小时、最多 8 台设备，退出立即失效，重建 Web 后需要重新登录。60 秒内连续失败 6 次后短暂限流。需要由最终管理员自行设密时，可在空卷上用 `docker compose exec -T web python3 -B admin.py init` 从标准输入接收 32 位随机 Base64URL 首次登录码（由 24 个安全随机字节生成），通过私密渠道交付。首次登录必须同时设置新密码，登录码立即作废或 24 小时后过期。
+
+若沿用原行情目录的非默认 UID/GID，请在首次设密前就设置好。Compose 为 Web 附加管理员卷初始化所需的组，首次设密时由当前 UID 创建权限 0700 的 `account/`，无需修改行情文件权限。之后保持 UID 不变。
+
+### 从旧版迁移到内置登录
+
+v1.0.0 和 v1.0.1 的镜像不带登录。第一次切换需要同时更新 Compose 和反向代理，**不要在旧更新器中直接点升级到内置登录版**。旧反代会移除 Cookie，导致新容器收不到登录会话。
+
+1. 确认没有正在运行或待恢复的更新任务，先停旧更新器，备份行情、`.env`、旧登录目录、代理配置、受管更新状态和当前镜像摘要。保留旧登录保护直到新入口可用。若已有受管覆盖文件，按下文「退出托管」先移出并备份，否则旧摘要会覆盖新镜像。不要覆盖仍在运行的旧登录程序及其页面文件。
+2. 换用含内置登录的新 `compose.yaml` 与配套镜像，保持原项目名、数据挂载、UID/GID 和端口。在 `.env` 中沿用旧 `.mdh-admin/site` 里的 `MDH_ADMIN_USER` 和 `MDH_ADMIN_HOST`。确认新镜像标签 `io.marketdatahub.auth=embedded-v1`。需要保留原账号时，在**空管理员卷**中一次性导入旧哈希，不需要查看或传递明文密码：
+
+   ```sh
+   docker compose run -T --rm --no-deps web python3 -B admin.py import-hash < .mdh-admin/password
+   ```
+
+   没有旧账号则改为 `docker compose run --rm --no-deps web python3 -B admin.py set-password`。
+3. 在维护窗口内按手动部署步骤切换三个容器，不同时运行两套采集器。先在回环端口带正确 Host 检查新 Web：匿名 `/` 跳转 `/login`，`/api/overview` 和 `/api/version` 返回 401。再将原 HTTPS 入口替换为普通反代，检查 Nginx 配置并平滑重载。验证原账号登录、行情、退出和重新登录后才停用旧独立登录服务。若需退回旧镜像，必须先恢复原入口保护。
+4. 需要一键更新时，再用配套的新更新器按下节初始化。若沿用无固定旧摘要的受管配置，核对新挂载和镜像，停更新器执行 `python3 -B updater.py approve-config` 后再启动。新版更新器拒绝切换到不含内置登录的旧镜像。
+
 ### 在线更新
 
-**首次启用需要手动部署一次带版本菜单的新镜像。** 之后使用左上角的「版本号 → 立即更新」，输入独立更新口令并确认。只检查版本不需要口令、GitHub 账号或部署机权限。不会定时自动安装。
+启用下方更新器后，用唯一管理员账号登录，点击左上角「版本号 → 立即更新」直接执行，不需要第二个口令或确认。回退仍有一次确认。升级会重建容器，先备份再点击。未启用更新器时显示手动 Docker 步骤。不会定时自动安装。
 
 官方镜像显示 `vX.Y.Z` 标签或 `sha-<短提交号>`。检查通道是本仓库 `main` 分支最近成功发布的 [container 构建](https://github.com/baoyuy/MarketDataHub/actions/workflows/container.yml)，不是任意 Git 标签或未完成的提交。只允许升级到当前提交的后继版本。官方构建打开页面时会向 GitHub 公共 API 检查版本（只发送仓库和版本信息）；普通检查缓存 10 分钟，手动刷新和失败重试间隔至少 2 分钟。网络异常或版本关系不明时不提供升级。源码、本地镜像、PR 和派生仓库构建只提供手动步骤。
 
 **一次性设置**（可选，Linux 本机 Docker Engine、Compose v2.20+、Python 3.9+ 标准库）：
 
-1. 使用有 Docker 权限的部署用户，保持原项目名、部署目录和数据挂载，先备份数据。将同一可信版本的 `compose.yaml`、`updater.py`、`releases.py` 放在部署目录，保留自己的 `.env`，将 `MDH_IMAGE` 设为上述官方 GHCR 镜像。仅支持本仓库标准三服务配置。不要设置 `COMPOSE_FILE`、使用额外 `-f` 或与其他自动更新器并用；已有自定义覆盖文件时请沿用手动部署。
+1. 使用有 Docker 权限的部署用户，保持原项目名、部署目录和数据挂载，先备份数据。将同一可信版本的 `compose.yaml`、`updater.py`、`atomic_file.py`、`releases.py` 放在部署目录，保留自己的 `.env`，将 `MDH_IMAGE` 设为上述带内置登录的官方 GHCR 镜像。仅支持本仓库标准三服务配置。不要设置 `COMPOSE_FILE`、使用额外 `-f` 或与其他自动更新器并用；已有自定义覆盖文件时请沿用手动部署。
 2. 在部署目录执行以下命令。`init` 只执行一次，创建专用的 `compose.override.yaml` 和私有目录 `.mdh-updater/`，不会修改 `.env`。第一次更新前，镜像仍由 `.env` 指定。
 
    ```sh
@@ -175,9 +203,9 @@ docker compose ps
    ```
 
 3. 最后一条命令需常驻宿主机。使用 systemd 时可改用[用户服务模板](deploy/market-data-hub-update.service)，默认部署路径为 `~/market-data-hub`。将模板放在 `~/.config/systemd/user/`，按实际路径修改，执行 `systemctl --user daemon-reload` 和 `systemctl --user enable --now market-data-hub-update.service`。确认该用户在退出登录后仍能运行用户服务。不要同时启动两份更新器。
-4. 在部署机安全地查看 `.mdh-updater/token`，按管理员密码保管，勿提交、粘贴在 URL 或写入代理日志。通过 SSH 隧道访问 `http://127.0.0.1:8080`，或使用带登录认证的 HTTPS 反向代理。代理须保留原始 `Origin`、`Host`（含非默认端口，Nginx 可用 `proxy_set_header Host $http_host;`）及 `X-MDH-Token`。页面不保存口令。更新器不监听 TCP；只有 Web 挂载专用的只读 Unix 套接字目录，**不要给 Web 挂载 Docker socket**。部署目录和主机端脚本只能由可信管理员写入。
+4. 只有 Web 挂载 `.mdh-updater/run/`（只读），用于 Unix 套接字和随更新器启动轮换的内部凭据。浏览器只发送操作和目标版本。主机私有目录 `.mdh-updater/` 必须保持 0700，主机凭据 `token` 为 0600，不要挂载或提交。更新器不监听 TCP，**不要给 Web 挂载 Docker socket**。部署目录和主机端脚本只能由可信管理员写入。
 
-**切换和回退**：主机独立核对口令及成功构建，拉取官方镜像，核对完整提交号并固定镜像摘要。拉取完成前原服务继续运行。之后 Compose 重建采集、核验、Web 并等候健康检查，页面自动重连。重建期间可能漏掉无法回补的实时事件。切换失败时尝试恢复原镜像；「版本回退」仅提供最近最多三个通过此更新器部署过的旧版本。**回退只切换镜像，不还原数据库或归档。** 涉及不兼容数据迁移、Compose 文件或主机更新器自身的升级请手动处理。
+**切换和回退**：主机独立核对内部凭据及成功构建，拉取官方镜像，核对内置登录标记和完整提交号并固定镜像摘要。拉取完成前原服务继续运行。之后 Compose 重建采集、核验、Web 并等候健康检查。Web 重建后用原账号重新登录，打开版本菜单查看结果；不要重复提交。重建期间可能漏掉无法回补的实时事件。切换失败时尝试恢复原镜像；「版本回退」最多保留三个此前部署过的版本。**回退只切换镜像，不还原数据库或归档。** 涉及不兼容数据迁移、Compose 文件或主机更新器自身的升级请手动处理。
 
 **维护与故障处理**：
 

@@ -14,7 +14,7 @@ import web
 
 OLD, NEW = '1'*40, '2'*40
 BEFORE, AFTER = (updater.releases.IMAGE+'@sha256:'+char*64 for char in '12')
-SPEC = ('mdh', 'volume', 'mdh_data', 'fingerprint')
+SPEC = ('mdh', 'volume', 'mdh_data', 'mdh_admin', 'fingerprint')
 
 
 class HostTests(unittest.TestCase):
@@ -93,11 +93,67 @@ class HostTests(unittest.TestCase):
         self.assertEqual(self.switched, [(AFTER, NEW), (BEFORE, OLD)])
         self.assertEqual(self.host.state['history'], [])
 
+    def test_serve_rotates_a_separate_web_credential_and_cleans_up_on_exit(self):
+        folder = self.host.path.parent
+        credential = folder/'run/web.token'
+        control = folder/'run/control.sock'
+        self.assertEqual(web.UPDATE_TOKEN, Path(updater.SOCKET_DIR)/credential.name)
+        tokens = []
+
+        def use_web_credential():
+            with patch('web.UPDATE_TOKEN', credential):
+                token = web.update_token()
+            self.assertRegex(token, r'^[A-Za-z0-9_-]{43}$')
+            self.assertNotEqual(token, self.host.token)
+            self.assertEqual(credential.stat().st_mode & 0o777, 0o444)
+            self.assertEqual(control.stat().st_mode & 0o777, 0o666)
+            if tokens:
+                self.assertEqual(self.host.dispatch(dict(self.request, token=tokens[-1]))[0], 403)
+                self.deploy('success', action='rollback', current=NEW, revision=OLD, token=token)
+            else:
+                self.deploy('success', token=token)
+            tokens.append(token)
+            self.assertNotIn(token, self.host.path.read_text())
+            self.assertNotIn(token, str(self.host.dispatch(dict(action='status'))))
+            self.assertNotIn(token, str(self.logs.call_args_list))
+            raise KeyboardInterrupt
+
+        with patch.object(socketserver.UnixStreamServer, 'serve_forever', side_effect=use_web_credential):
+            for _ in range(2):
+                with self.assertRaises(KeyboardInterrupt):
+                    updater.serve(folder, self.host)
+                self.assertFalse(control.exists())
+                self.assertFalse(credential.exists())
+                self.assertEqual(self.host.dispatch(dict(self.request, token=tokens[-1]))[0], 403)
+                self.assertEqual((folder/'token').read_text().strip(), self.host.token)
+                self.assertEqual((folder/'token').stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.switched, [(AFTER, NEW), (BEFORE, OLD)])
+
+    def test_serve_requires_private_state_and_approved_mounts(self):
+        folder = self.host.path.parent
+        with patch.object(socketserver, 'UnixStreamServer') as server:
+            for path, unsafe in ((folder, 0o755), (folder/'token', 0o644), (folder/'run', 0o777)):
+                original = path.stat().st_mode & 0o777
+                path.chmod(unsafe)
+                with self.subTest(path=path), self.assertRaises(updater.Refused):
+                    updater.serve(folder, self.host)
+                path.chmod(original)
+            changed = (*SPEC[:-1], 'changed')
+            self.compose.config = lambda pin: changed
+            with self.assertRaises(updater.Refused):
+                updater.serve(folder, self.host)
+            server.assert_not_called()
+            self.assertFalse((folder/'run/web.token').exists())
+        with patch.object(updater, 'ROOT', self.root), patch.object(updater.Compose, 'config', return_value=changed), \
+                patch.object(sys, 'argv', ['updater.py', 'approve-config']):
+            updater.main()
+        self.assertEqual(tuple(updater.Controller(self.root).state['spec']), changed)
+
     def test_unapproved_version_config_drift_and_pull_error_do_not_switch(self):
         self.deploy('failed', revision='3'*40)
-        with patch.object(self.compose, 'config', return_value=(*SPEC[:3], 'changed')):
+        with patch.object(self.compose, 'config', return_value=(*SPEC[:-1], 'changed')):
             self.deploy('failed')
-        with patch.object(self.compose, 'config', side_effect=[SPEC, (*SPEC[:3], 'changed')]):
+        with patch.object(self.compose, 'config', side_effect=[SPEC, (*SPEC[:-1], 'changed')]):
             self.deploy('failed')
         with patch.object(self.compose, 'prepare', side_effect=TimeoutError()):
             self.deploy('failed')

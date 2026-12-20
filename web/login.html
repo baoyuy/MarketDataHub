@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>管理员登录 · MarketDataHub</title>
+  <link rel="stylesheet" href="/login.css">
+  <script src="/login.js" defer></script>
+</head>
+<body>
+  <main>
+    <div class="brand">
+      <svg viewBox="0 0 36 36" width="36" height="36" aria-hidden="true">
+        <path fill="#29DEB0" d="M1 28 10 8h6L7 28zM10.5 28l9-20h6l-9 20z"/>
+        <path fill="#19B993" d="M19 28l6-13 2.9 6.4L25 28z"/>
+        <path fill="#53F1C6" d="M25.6 13.6 28.5 7 36 24.6 34.4 28h-2.9z"/>
+      </svg>
+      <span>MarketData<b>Hub</b></span>
+    </div>
+    <form method="post" action="/login">
+      <h1>管理员登录</h1>
+      <p id="setup">尚未设置管理员密码，或凭据不可用。请在部署目录检查管理员卷并运行以下命令，设置完成后刷新本页。<code>docker compose exec web python3 -B admin.py set-password</code></p>
+      <label for="username">账号</label>
+      <div class="field">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/></svg>
+        <input id="username" name="username" placeholder="输入管理员账号" autocomplete="username" autocapitalize="none" spellcheck="false" aria-describedby="error" required autofocus>
+      </div>
+      <label for="password">密码</label>
+      <div class="field">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v2"/></svg>
+        <input id="password" name="password" type="password" placeholder="输入管理员密码" autocomplete="current-password" aria-describedby="error" required>
+        <button id="reveal" type="button" aria-label="显示密码" aria-pressed="false" aria-controls="password">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>
+            <path class="slash" d="m3 3 18 18"/>
+          </svg>
+        </button>
+      </div>
+      <fieldset id="activation" hidden disabled>
+        <label for="new-password">设置登录密码</label>
+        <div class="field">
+          <input id="new-password" name="newPassword" type="password" autocomplete="new-password" placeholder="输入新密码" aria-describedby="rules error" required>
+        </div>
+        <p id="rules">密码长度为 12–128 个字符，不能与首次登录码相同。</p>
+        <label for="confirm-password">确认密码</label>
+        <div class="field">
+          <input id="confirm-password" type="password" autocomplete="new-password" placeholder="再次输入登录密码" aria-describedby="error" required>
+        </div>
+      </fieldset>
+      <p id="error" role="alert"></p>
+      <noscript>请启用 JavaScript 后登录。</noscript>
+      <button id="submit" type="submit" disabled>
+        <span>登录</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+      </button>
+    </form>
+  </main>
+</body>
+</html>

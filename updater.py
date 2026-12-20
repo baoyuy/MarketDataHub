@@ -7,20 +7,23 @@ import json
 import os
 import re
 import secrets
+import signal
 import socketserver
+import stat
 import subprocess
 import sys
-import tempfile
 import threading
 from pathlib import Path
 
 import releases
+from atomic_file import write_atomic
 
 
 ROOT = Path(__file__).resolve().parent
 SERVICES = ('collector', 'verifier', 'web')
 PIN = re.compile(re.escape(releases.IMAGE)+r'@sha256:[a-f0-9]{64}')
 SOCKET_DIR = '/run/mdh-updater'
+ADMIN_DIR = '/app/.mdh-admin'
 OVERRIDE = 'compose.override.yaml'
 
 
@@ -31,23 +34,6 @@ class Refused(Exception):
 def require(condition, message):
     if not condition:
         raise Refused(message)
-
-
-def write_atomic(path, text):
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as output:
-        try:
-            output.write(text)
-            output.flush()
-            os.fsync(output.fileno())
-            os.replace(output.name, path)
-        finally:
-            Path(output.name).unlink(missing_ok=True)
-    # Persist the rename as well as the contents before starting a container switch.
-    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
 
 
 def override(pin):
@@ -67,6 +53,13 @@ class Compose:
         return subprocess.run(['docker', *args], cwd=self.root, check=True, text=True,
                               stdout=subprocess.PIPE, timeout=timeout).stdout
 
+    def expected_mounts(self, kind, source, admin, initial=False):
+        mounts = {name: {'/app/data': (kind, source, True)} for name in SERVICES}
+        mounts['web'][ADMIN_DIR] = ('volume', admin, True)
+        if not initial:
+            mounts['web'][SOCKET_DIR] = ('bind', str(self.root/'.mdh-updater/run'), False)
+        return mounts
+
     def config(self, pin, initial=False):
         if not initial:
             require(not self.file.is_symlink() and self.file.read_text() == override(pin),
@@ -77,33 +70,40 @@ class Compose:
         refs = {info.pop('image') for info in services.values()}
         require(len(refs) == 1 and (refs == {pin} if pin else next(iter(refs)).startswith(
             (releases.IMAGE+':', releases.IMAGE+'@'))), '请确认三个服务都使用官方 GHCR 镜像。')
-        if not initial:
-            require(any(m['target'] == SOCKET_DIR and m.get('read_only') and m.get('type') == 'bind'
-                        and Path(m['source']).resolve() == self.root/'.mdh-updater/run'
-                        for m in services['web']['volumes']), '未加载受管 Compose 覆盖文件。')
-        paths = {(m['type'], m['source']) for info in services.values() for m in info['volumes']
-                 if m['target'] == '/app/data'}
-        require(len(paths) == 1 and all(any(m['target'] == '/app/data' for m in info['volumes'])
-                                        for info in services.values()), '请检查数据卷配置。')
-        kind, source = paths.pop()
-        if kind == 'volume':
-            source = spec['volumes'][source]['name']
-        else:
+        mounts = {}
+        for name, info in services.items():
+            mounts[name] = {}
+            for mount in info.get('volumes', []):
+                kind, source = mount['type'], mount.get('source')
+                if kind == 'volume':
+                    source = spec.get('volumes', {}).get(source, {}).get('name')
+                mounts[name][mount['target']] = (kind, source, not mount.get('read_only'))
+        web = mounts['web']
+        require('/app/data' in web and ADMIN_DIR in web, 'Web 需要数据卷和管理员专用卷。')
+        kind, source, _ = web['/app/data']
+        require(kind in ('volume', 'bind') and source, '请检查数据卷配置。')
+        if kind == 'bind':
             data = Path(source).resolve()
-            require(kind == 'bind' and data.is_dir() and not self.root.is_relative_to(data)
+            require(data.is_dir() and not self.root.is_relative_to(data)
                     and not data.is_relative_to(self.root/'.mdh-updater'), '数据目录无效或与部署配置重叠。')
+        admin = web[ADMIN_DIR][1]
+        require(admin and admin != source and mounts == self.expected_mounts(kind, source, admin, initial),
+                '请检查标准挂载配置，管理员专用卷及只读更新目录只能挂载到 Web。')
         fingerprint = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
-        return spec['name'], kind, source, fingerprint
+        return spec['name'], kind, source, admin, fingerprint
 
     def inspect_image(self, ref, revision):
         image, = json.loads(self.docker('image', 'inspect', ref))
         config = image['Config']
-        require(config['Labels'].get('org.opencontainers.image.revision') == revision
+        labels = config.get('Labels') or {}
+        require(labels.get('io.marketdatahub.auth') == 'embedded-v1', '镜像不支持内置管理员登录，已拒绝切换。')
+        require(labels.get('org.opencontainers.image.revision') == revision
                 and 'MDH_REVISION='+revision in config['Env'], '镜像提交号校验失败。')
         return image
 
     def running(self, revision, spec, pin):
-        project, kind, source, _ = spec
+        project, kind, source, admin, _ = spec
+        expected = self.expected_mounts(kind, source, admin)
         ids = self.docker('compose', 'ps', '-q', *SERVICES).split()
         require(len(ids) == 3, '需要同时运行三个服务。')
         containers = json.loads(self.docker('container', 'inspect', *ids))
@@ -113,10 +113,11 @@ class Compose:
             require(labels['com.docker.compose.project'] == project
                     and labels['com.docker.compose.project.working_dir'] == str(self.root)
                     and container['State']['Health']['Status'] == 'healthy', '服务不健康或不属于当前部署。')
-            require(any(m['Destination'] == '/app/data' and m['Type'] == kind and m['RW']
-                        and (m.get('Name') if kind == 'volume' else m['Source']) == source
-                        for m in container['Mounts']), '实际数据挂载与 Compose 配置不符。')
-            seen.add(labels['com.docker.compose.service'])
+            name = labels['com.docker.compose.service']
+            mounts = {m['Destination']: (m['Type'], m.get('Name') if m['Type'] == 'volume' else m['Source'], m['RW'])
+                      for m in container['Mounts'] if m['Type'] in ('volume', 'bind')}
+            require(mounts == expected.get(name), '实际挂载与 Compose 配置不符。')
+            seen.add(name)
             images.add(container['Image'])
         require(seen == set(SERVICES) and len(images) == 1, '服务或镜像不一致，请先人工核对。')
         image_id = images.pop()
@@ -142,7 +143,9 @@ class Compose:
         return digest
 
     def switch(self, pin, revision, spec):
-        write_atomic(self.file, override(pin))
+        text = override(pin)
+        self.inspect_image(pin, revision)
+        write_atomic(self.file, text)
         require(self.config(pin) == spec, '部署配置发生变化，已停止切换。')
         self.docker('compose', 'up', '-d', '--no-build', '--pull', 'never', '--wait',
                     '--wait-timeout', '240', *SERVICES, timeout=330)
@@ -155,7 +158,7 @@ def initialize(root):
     folder = root/'.mdh-updater'
     folder.mkdir(mode=0o700)
     (folder/'run').mkdir()
-    (folder/'run').chmod(0o755)  # Only this otherwise empty subdirectory is mounted in web.
+    (folder/'run').chmod(0o755)
     write_atomic(folder/'token', secrets.token_urlsafe(32)+'\n')
     with (root/OVERRIDE).open('x') as output:
         output.write(override(None))
@@ -168,8 +171,9 @@ class Controller:
     def __init__(self, root):
         self.compose = Compose(root)
         folder = root/'.mdh-updater'
+        self.web_token = None
         self.token = (folder/'token').read_text().strip()
-        require(re.fullmatch(r'[A-Za-z0-9_-]{43}', self.token), '部署机更新口令格式错误。')
+        require(re.fullmatch(r'[A-Za-z0-9_-]{43}', self.token), '部署机更新凭据格式错误。')
         self.path = folder/'state.json'
         self.state = json.loads(self.path.read_text())
         self.worker = None
@@ -182,6 +186,11 @@ class Controller:
         write_atomic(self.path, json.dumps(updated, ensure_ascii=False)+'\n')
         self.state = updated
 
+    def approved_config(self):
+        spec = self.compose.config(self.state['pin'])
+        require(spec == tuple(self.state['spec']), '部署配置已更改，请先在主机核对并确认配置。')
+        return spec
+
     def dispatch(self, request):
         # UnixStreamServer serializes requests. Docker work runs independently of both sockets.
         if request == {'action': 'status'}:
@@ -193,8 +202,9 @@ class Controller:
         if not isinstance(request, dict) or set(request) != {'action', 'token', 'current', 'revision'}:
             return 400, dict(error='更新请求不合法。')
         token, action = request['token'], request['action']
-        if not isinstance(token, str) or not token.isascii() or not secrets.compare_digest(self.token, token):
-            return 403, dict(error='更新口令无效。')
+        if not isinstance(token, str) or not token.isascii() or not any(
+                key and secrets.compare_digest(key, token) for key in (self.token, self.web_token)):
+            return 403, dict(error='更新服务授权失败，请检查部署机配置。')
         current, target = request['current'], request['revision']
         if (action not in ('update', 'rollback') or current == target or
                 not all(isinstance(v, str) and releases.REVISION.fullmatch(v) for v in (current, target))):
@@ -218,8 +228,7 @@ class Controller:
                 require(result['status'] == 'available' and result['latest']['revision'] == target,
                         '无法确认目标是最新成功构建，请刷新重试。')
             compose, pin = self.compose, self.state['pin']
-            spec = compose.config(pin)
-            require(spec == tuple(self.state['spec']), '部署配置已更改，请先在主机核对并确认配置。')
+            spec = self.approved_config()
             old = compose.running(current, spec, pin)
             self.record('running', '正在获取并校验镜像，原服务继续运行。')
             new = compose.prepare(target, rollback_pin)
@@ -274,17 +283,27 @@ class RequestHandler(socketserver.StreamRequestHandler):
 
 
 def serve(folder, controller):
+    for path, mode, check_type in ((folder, 0o700, stat.S_ISDIR), (folder/'run', 0o755, stat.S_ISDIR),
+                                   (folder/'token', 0o600, stat.S_ISREG)):
+        info = path.lstat()
+        require(check_type(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == mode,
+                f'请确认 {path} 属于部署用户且权限为 {mode:04o}。')
+    controller.approved_config()
     path = folder/'run/control.sock'
+    credential = folder/'run/web.token'
     if path.is_socket():
         path.unlink()
     with socketserver.UnixStreamServer(str(path), RequestHandler) as server:
         server.controller = controller
-        # The private parent directory (0700) blocks other host users. Web's mapped
-        # UID may differ from the host user; mutations still require the token.
-        path.chmod(0o666)
         try:
+            controller.web_token = secrets.token_urlsafe(32)
+            write_atomic(credential, controller.web_token+'\n')
+            credential.chmod(0o444)
+            path.chmod(0o666)
             server.serve_forever()
         finally:
+            controller.web_token = None
+            credential.unlink(missing_ok=True)
             path.unlink(missing_ok=True)
             if controller.worker:
                 controller.worker.join()  # Keep the process lock until Docker has finished.
@@ -296,7 +315,7 @@ def main():
     args = parser.parse_args()
     if args.command == 'init':
         initialize(ROOT)
-        print('已生成 compose.override.yaml，更新口令保存在 .mdh-updater/token，请妥善保管。')
+        print('已生成 compose.override.yaml，请妥善保管 .mdh-updater/ 私有目录。')
         return
     folder = ROOT/'.mdh-updater'
     with (folder/'lock').open('a') as lock:
@@ -311,6 +330,7 @@ def main():
             write_atomic(controller.path, json.dumps(dict(controller.state, spec=spec)))
             print('已确认当前 Compose 配置。')
         else:
+            signal.signal(signal.SIGTERM, signal.default_int_handler)
             serve(folder, controller)
 
 

@@ -469,6 +469,7 @@ function updateVisibility() {
 
 async function request(path, signal) {
   const response = await fetch(path, { cache: 'no-store', signal });
+  if (response.status === 401) location.replace('/login');
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
 }
@@ -476,6 +477,7 @@ async function request(path, signal) {
 async function mutate(path, options) {
   const response = await fetch(path, { cache: 'no-store', ...options,
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } });
+  if (response.status === 401) location.replace('/login');
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
   return payload;
