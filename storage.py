@@ -112,6 +112,23 @@ def database(path=None, initialize=False):
             CREATE TABLE IF NOT EXISTS series(
                 symbol TEXT, name TEXT, observed INTEGER, payload TEXT NOT NULL,
                 PRIMARY KEY(symbol,name,observed)) WITHOUT ROWID;
+            -- Provenance for the current value only. Old writers do not supply
+            -- proof: a replacement, correction or expiry invalidates it.
+            CREATE TABLE IF NOT EXISTS series_receipts(
+                symbol TEXT, name TEXT, observed INTEGER, received INTEGER NOT NULL,
+                PRIMARY KEY(symbol,name,observed)) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS series_replaced AFTER INSERT ON series BEGIN
+                DELETE FROM series_receipts WHERE symbol=NEW.symbol AND name=NEW.name AND observed=NEW.observed;
+            END;
+            CREATE TRIGGER IF NOT EXISTS series_corrected AFTER UPDATE ON series BEGIN
+                DELETE FROM series_receipts WHERE symbol=OLD.symbol AND name=OLD.name AND observed=OLD.observed;
+            END;
+            CREATE TRIGGER IF NOT EXISTS series_expired AFTER DELETE ON series BEGIN
+                DELETE FROM series_receipts WHERE symbol=OLD.symbol AND name=OLD.name AND observed=OLD.observed;
+            END;
+            CREATE TABLE IF NOT EXISTS lab_experiments(
+                id INTEGER PRIMARY KEY, saved_ms INTEGER NOT NULL, fingerprint TEXT NOT NULL, snapshot_key TEXT NOT NULL UNIQUE,
+                symbol TEXT NOT NULL, frame TEXT NOT NULL, mode TEXT NOT NULL, test_net REAL, result TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS series_expiry ON series(name, observed)
                 WHERE name IN ('depth','openInterest','market5m');
             CREATE TABLE IF NOT EXISTS watch(symbol TEXT PRIMARY KEY, until_ms INTEGER);
@@ -273,6 +290,9 @@ def sample(db, symbol, name, timestamp, payload):
         event_key = f'{content_key(timestamp, payload)}:r{revision}'
     else:
         event_key = content_key(timestamp, payload)
+    if name in ('depth', 'openInterestHist', 'globalLongShortAccountRatio', 'topLongShortAccountRatio',
+                'topLongShortPositionRatio', 'fundingRate'):
+        db.execute('INSERT INTO series_receipts VALUES(?,?,?,?)', (*key, received))
     market = 'spot' if name.startswith('spot:') else 'futures'
     queue_event(db, 'series', market, symbol, name, timestamp, received, payload, event_key)
 

@@ -1211,6 +1211,67 @@ db.close()`,directory]);
     assert.deepEqual(errors, []);
   });
 
+test('lab: verified receipts, walk-forward risk, save and reopen an immutable experiment',
+  {timeout:30000}, async context => {
+    const {page,url,directory} = await dashboard(context);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const guest = await request.newContext({baseURL:url,extraHTTPHeaders:{Origin:url}});
+    context.after(() => guest.dispose());
+    assert.equal((await guest.get('/api/experiments')).status(),401);
+    assert.equal((await guest.post('/api/experiments',{data:{}})).status(),401);
+    await seedResearch(directory);
+    await execFileAsync('python3',['-B','-c', `
+from pathlib import Path
+import sys, storage
+db = storage.database(Path(sys.argv[1])/'market.sqlite3')
+step = 300000
+end = storage.now_ms()//step*step
+with db:
+    for i in range(288):
+        t = end-(400-i)*step
+        price = 1000+i
+        row = [t,price,price+2,price-1,price+1,10,t+step-1,price*10,3,7,price*7,'0']
+        storage.save_bars(db,'CLOUSDT','5m',[row],end,source='websocket',received=t+step+100)
+db.close()`,directory]);
+    const endpoint = `${url}/api/experiments`;
+    const ledger = `${url}/api/review?symbol=CLOUSDT`;
+    const before = await (await page.request.get(ledger)).json();
+    await page.goto(`${url}/#forecasts`);
+    await page.locator('#forecast-nav [href="#lab"]').click();
+    await page.locator('#lab[data-ready=true]').waitFor();
+    await page.locator('#lab-mode').selectOption('asof');
+    await page.locator('#lab-funding').selectOption('observed');
+    const [response] = await Promise.all([page.waitForResponse(r => r.url().includes('/api/lab?')),
+      page.locator('#lab-run').click()]);
+    const result = await response.json();
+    assert.equal(result.mode,'asof');
+    assert.equal(result.test.risk.funding.state,'unknown');
+    assert.ok(result.test.count > 50 && result.test.trades.every(t => t.knownMs < t.entryMs));
+    await page.locator('#lab[data-ready=true]').waitFor();
+    assert.equal(await page.locator('#lab-walk tbody tr').count(),3);
+    assert.equal(await page.locator('#lab-factors tbody tr').count(),15);
+    assert.deepEqual((await (await page.request.get(endpoint)).json()).items,[]);
+    await fitDesk(page,'#lab');
+    await page.locator('#lab-save').click();
+    await page.locator('#lab-save-state').filter({hasText:/已保存/}).waitFor();
+    const {items} = await (await page.request.get(endpoint)).json();
+    assert.equal(items.length,1);
+    assert.equal(items[0].fingerprint,result.fingerprint);
+    await page.locator('#lab-mode').selectOption('aligned');
+    await page.locator('#lab-experiments').click();
+    await page.locator(`#lab-list [data-experiment="${items[0].id}"]`).click();
+    await page.locator(`#lab[data-experiment="${items[0].id}"][data-ready=true]`).waitFor();
+    assert.equal(await page.locator('#lab-mode').inputValue(),'asof');
+    assert.equal(await page.locator('#lab-funding').inputValue(),'observed');
+    assert.ok(await page.locator('#lab-save').isDisabled());
+    const detail = await (await page.request.get(`${endpoint}?id=${items[0].id}`)).json();
+    assert.deepEqual(detail.result,result);
+    assert.deepEqual(await (await page.request.get(ledger)).json(),before);
+    await fitDesk(page,'#lab');
+    assert.deepEqual(errors,[]);
+  });
+
 test('workstation: linked panes, keyboard, persistent preferences and cross-coin mode', {timeout:25000}, async context => {
   const {page, url, directory} = await dashboard(context);
   const errors = [];

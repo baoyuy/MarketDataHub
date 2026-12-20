@@ -6,11 +6,11 @@
 #lab-form { background:linear-gradient(120deg,color-mix(in srgb,var(--blue) 6%,var(--panel)),var(--panel) 54%) }
 #lab-form .tag { color:var(--blue); background:color-mix(in srgb,var(--blue) 10%,transparent) }
 #lab .lab-controls, #lab .lab-controls > div, #lab .lab-dates { display:grid; gap:12px; min-width:0 }
-#lab .lab-controls { padding-inline:var(--pad); grid-template-columns:1.25fr 1fr; align-items:end }
-#lab .lab-window { grid-template-columns:1.25fr .8fr .8fr 2.3fr }
-#lab .lab-cost { grid-template-columns:repeat(4,minmax(0,1fr)); align-items:end }
+#lab .lab-controls { padding-inline:var(--pad); grid-template-columns:minmax(0,1fr); align-items:end }
+#lab .lab-window { grid-template-columns:1.55fr 1.1fr 1fr 3fr }
+#lab .lab-cost { grid-template-columns:minmax(180px,1.55fr) minmax(123px,1.1fr) repeat(4,minmax(0,1fr)); align-items:end }
 #lab .lab-dates { grid-template-columns:1.15fr 1fr }
-#lab .lab-window:has(#lab-start:enabled) { grid-template-columns:1fr .7fr .65fr minmax(400px,3.6fr) }
+#lab .lab-window:has(#lab-start:enabled) { grid-template-columns:1.55fr 1.1fr 1fr minmax(400px,3fr) }
 #lab .lab-dates:has(#lab-start:enabled) { grid-template-columns:1fr 1.45fr 1.45fr }
 #lab-form label { display:flex; flex-direction:column; gap:6px; min-width:0; font-size:12px; color:var(--secondary) }
 #lab-form :is(input,select) {
@@ -20,7 +20,19 @@
 #lab-form select { cursor:pointer }
 #lab-form :is(input,select):hover { border-color:var(--accent) }
 #lab-run { color:var(--bg); padding-inline:6px }
-#lab-run:disabled { opacity:.55 }
+#lab button:disabled { opacity:.55; cursor:not-allowed }
+#lab .note { line-height:1.7 }
+#lab-library { margin-top:var(--gap) }
+#lab-library .panel-heading { padding-block:11px }
+#lab-origin, #lab-list-state { font-size:12px; color:var(--muted) }
+#lab-origin { margin-top:3px }
+#lab .lab-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+#lab-library button { background:var(--elevated); color:var(--secondary); font-size:13px; padding:8px 13px }
+#lab-library :is(#lab-save,[data-experiment]) { background:var(--tint); color:var(--accent) }
+#lab-library button:not(:disabled):hover { box-shadow:inset 0 0 0 1px currentColor }
+#lab-archive .lab-actions { justify-content:space-between; padding:9px var(--pad); border-top:1px solid var(--line) }
+#lab-save-state:not(:empty) { padding:0 var(--pad) 11px; font-size:13px }
+#lab-snapshot { background:color-mix(in srgb,var(--blue) 9%,var(--panel)); color:var(--blue); border-radius:8px; padding:12px var(--pad); margin-bottom:13px }
 #lab-status { margin:13px 2px }
 #lab #lab-status.down { color:var(--down) }
 #lab .lab-split, #lab .lab-analysis { display:grid; gap:var(--gap); grid-template-columns:repeat(2,minmax(0,1fr)) }
@@ -28,13 +40,20 @@
 #lab-test { background:linear-gradient(100deg,color-mix(in srgb,var(--accent) 7%,var(--panel)),var(--panel) 64%) }
 #lab .lab-split h2::before { content:''; width:3px; height:14px; border-radius:2px; background:var(--blue) }
 #lab #lab-test h2::before { background:var(--accent) }
-#lab .lab-split dl { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:13px; padding:2px var(--pad) }
-#lab .lab-split dt { font-size:12px; color:var(--muted) }
-#lab .lab-split dd { margin:3px 0 0; font-size:clamp(16px,1.32vw,21px); font-weight:590; letter-spacing:-.03em }
+#lab dl { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:13px; padding:2px var(--pad) }
+#lab dt { font-size:12px; color:var(--muted) }
+#lab dd { margin:3px 0 0; font-size:clamp(16px,1.32vw,21px); font-weight:590; letter-spacing:-.03em }
+#lab .lab-split + .lab-block { margin-top:var(--gap) }
+#lab .lab-block { margin-bottom:var(--gap) }
+#lab #lab-risk { grid-template-columns:repeat(4,minmax(0,1fr)) }
+#lab-risk dd { font-size:clamp(15px,1.18vw,19px) }
+#lab-funding-note { display:grid; gap:3px; background:var(--elevated); font-size:12px; color:var(--muted); padding:10px 13px; margin:14px var(--pad); border-radius:8px }
+#lab-funding-note strong { font-weight:550; color:var(--secondary) }
+#lab-funding-note.lab-incomplete strong { color:var(--amber) }
 #lab .lab-focus { justify-content:space-between; margin:var(--gap) 0 11px }
 #lab-samples { padding:3px; border-radius:9px; border:1px solid var(--line); background:var(--panel) }
 #lab-samples button { min-width:80px }
-#lab .lab-analysis { grid-template-columns:minmax(0,1.45fr) minmax(445px,1fr); margin-bottom:var(--gap) }
+#lab .lab-analysis { grid-template-columns:minmax(0,1.1fr) minmax(470px,1fr); margin-bottom:var(--gap) }
 #lab-legend { padding-inline:var(--pad); min-height:22px }
 #lab-legend > span::before { display:inline-block; content:''; width:12px; margin:0 5px 3px 0; border-top:2px solid currentColor }
 #lab-legend .lab-base::before { border-top-style:dashed }
@@ -54,10 +73,17 @@
 #lab-equity .lab-axis { display:flex; justify-content:space-between; margin:4px 90px 0 var(--pad); font-size:11px; color:var(--muted) }
 #lab .table-wrap { max-height:410px; scrollbar-width:thin }
 #lab :is(td,th) { padding:13px 12px }
-#lab-factors :is(td,th) { padding:16px 10px }
+#lab :is(#lab-factors,#lab-list,#lab-walk,#lab-trades) :is(td,th) { padding:10px var(--pad) }
+#lab #lab-regimes :is(td,th) { padding:9px 10px; font-size:12px }
+#lab .lab-pair { display:grid; gap:2px }
+#lab .lab-pair small { font-size:12px; color:var(--muted) }
+#lab-walk :is(td,th):nth-child(6) { border-inline-start:1px solid var(--line) }
+#lab-walk :is(td,th):nth-child(n+6) { background-color:color-mix(in srgb,var(--accent) 4%,var(--panel)) }
+#lab-walk :is(td,th):nth-child(8) { font-weight:640 }
 #lab th { position:sticky; top:0; z-index:1; background:var(--elevated) }
 #lab tr:hover td { background:var(--elevated) }
-#lab .lab-ic { display:inline-grid; gap:6px; min-width:55px }
+#lab :is(.lab-ic,.lab-coverage) { display:inline-grid; gap:5px; min-width:68px }
+#lab .lab-coverage::after { content:''; height:4px; border-radius:3px; background:linear-gradient(to right,var(--blue) var(--coverage,0%),var(--line) 0) }
 #lab .lab-ic::after {
   content:''; height:4px; border-radius:3px;
   background:linear-gradient(to right,transparent calc(50% - 1px),var(--muted) calc(50% - 1px) 50%,currentColor 50% calc(50% + var(--magnitude,0%)),transparent 0),var(--line);
@@ -66,34 +92,50 @@
 #lab .lab-method { margin-top:var(--gap); padding:13px var(--pad); line-height:1.8 }
 #lab .lab-method summary { cursor:pointer; font-size:13px; color:var(--secondary) }
 #lab .lab-method p { margin-top:7px }
-@media (max-width:1360px) {
-  #lab .lab-controls { grid-template-columns:minmax(0,1fr) }
-  #lab .lab-window { grid-template-columns:1fr 1fr 1fr 2fr }
-}
 @media (max-width:1150px) {
   #lab-equity .lab-axis span:nth-child(even) { display:none }
+  #lab :is(#lab-factors,#lab-list,#lab-walk,#lab-trades) :is(td,th) { padding:10px 12px }
 }
 @media (max-width:980px) {
   #lab .lab-analysis { grid-template-columns:minmax(0,1fr) }
   #lab .lab-split .panel-heading { align-items:start; flex-direction:column }
+  #lab .lab-cost { grid-template-columns:1.2fr 1fr 1fr }
+  #lab .lab-window:has(#lab-start:enabled) { grid-template-columns:1.25fr 1fr 1fr }
+  #lab .lab-dates:has(#lab-start:enabled) { grid-column:1/-1 }
 }
 @media (max-width:740px) {
   #lab .lab-split { grid-template-columns:minmax(0,1fr) }
   #lab .lab-split .panel-heading { align-items:center; flex-direction:row }
   #lab .lab-window, #lab .lab-window:has(#lab-start:enabled) { grid-template-columns:1.25fr 1fr 1fr }
   #lab .lab-dates { grid-column:1/-1 }
-  #lab .lab-cost { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #lab .lab-cost { grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) }
   #lab .lab-controls, #lab .lab-controls > div, #lab .lab-dates { gap:10px 8px }
   #lab-form :is(input,select) { padding-inline:5px; font-size:13px }
-  #lab :is(td,th) { font-size:12px; padding:11px 10px }
+  #lab .lab-stack :is(table,tbody) { display:block; white-space:normal }
+  #lab .lab-stack thead { display:none }
+  #lab .lab-stack tr { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:11px; padding:14px var(--pad); border-top:1px solid var(--line) }
+  #lab #lab-result .lab-stack td, #lab #lab-archive .lab-stack td { padding:0; text-align:left; font-size:12px; border:0; background:none; min-width:0 }
+  #lab .lab-stack td::before { display:block; content:attr(data-label); font-size:11px; color:var(--muted); margin-bottom:3px }
+  #lab :is(#lab-list,#lab-walk,#lab-trades) tr { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #lab #lab-walk :is(td:first-child,td:nth-child(2),td:nth-child(6)) { grid-column:1/-1 }
+  #lab #lab-walk td:nth-child(n+6)::before { color:var(--accent) }
+  #lab #lab-walk .lab-pair { display:flex; flex-wrap:wrap; gap:2px 7px }
+  #lab :is(.lab-ic,.lab-coverage) { min-width:0; width:min(100%,68px) }
 }
 @media (max-width:490px) {
+  #lab #lab-risk, #lab :is(#lab-regimes,#lab-factors) tr { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #lab-library .panel-heading .lab-actions { width:100% }
+  #lab-library .panel-heading .lab-actions button { flex:1 }
   #lab .lab-dates:has(#lab-start:enabled) { grid-template-columns:repeat(2,minmax(0,1fr)) }
   #lab .lab-dates:has(#lab-start:enabled) label:first-child { grid-column:1/-1 }
   #lab-samples { width:100% }
   #lab-samples button { flex:1 }
-  #lab .lab-split dl { gap:9px }
+  #lab dl { gap:9px }
   #lab-equity .lab-axis span:nth-child(3) { display:none }
   #lab-equity :is(.lab-grid,.lab-axis) { margin-right:76px }
   #lab-equity .lab-tick { max-width:66px; font-size:10px }
+}
+@media (max-width:385px) {
+  #lab .lab-cost { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #lab .lab-cost label:first-child, #lab-run { grid-column:1/-1 }
 }

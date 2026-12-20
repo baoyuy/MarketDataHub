@@ -25,6 +25,7 @@ import capacity
 import gap_jobs
 import history
 import insights
+import experiments
 import lab
 import operations
 import quality
@@ -609,7 +610,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return self.send_json(overview(self.data_dir, include_coverage=coverage_requested))
             if request.path in ('/api/history', '/api/radar', '/api/research', '/api/review',
                                 '/api/workstation', '/api/alerts', '/api/replay', '/api/lab', '/api/quality',
-                                '/api/maintenance', '/api/gap-jobs'):
+                                '/api/maintenance', '/api/gap-jobs', '/api/experiments'):
                 return self.analysis_route(request)
             if request.path == '/api/watchlist':
                 db = open_database(self.data_dir)
@@ -647,7 +648,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             raise ValueError
         args = {k: v[0] for k, v in params.items()}
         path, now = request.path, now_ms()
-        slots = self.server.exports if path == '/api/history' else self.server.analytics
+        slots = {'/api/history': self.server.exports, '/api/lab': self.server.simulations}.get(path, self.server.analytics)
         if not slots.acquire(blocking=False):
             return self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '查询繁忙，请稍后重试。')
         try:
@@ -679,6 +680,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     result = workstation.query(db, self.data_dir, args, now)
                 elif path == '/api/alerts' and not args:
                     result = alerts.status(db, now)
+                elif path == '/api/experiments':
+                    result = experiments.read(db, args)
                 elif path == '/api/quality':
                     result = quality.query(db, now, args)
                 elif path == '/api/gap-jobs' and not args:
@@ -752,6 +755,33 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def post_route(self, request):
         if request.path == '/api/version':
             return self.request_update(request.query)
+        if request.path == '/api/experiments' and not request.query:
+            payload = self.payload(2048)
+            if not self.server.simulations.acquire(blocking=False):
+                return self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '回测繁忙，请稍后重试。')
+            try:
+                db = open_database(self.data_dir)
+                if db is None:
+                    raise FileNotFoundError('database')
+                try:
+                    verified = experiments.verify(db, payload, now_ms())
+                finally:
+                    db.close()
+                db = database(self.data_dir/'market.sqlite3')
+                try:
+                    with db:
+                        db.execute('BEGIN IMMEDIATE')
+                        result = experiments.save(db, verified, now_ms())
+                finally:
+                    db.close()
+            except ValueError as error:
+                message = str(error) if str(error).endswith('。') else '请检查实验参数。'
+                return self.send_error_json(HTTPStatus.BAD_REQUEST, message)
+            except (OSError, sqlite3.Error):
+                return self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '实验存储尚未就绪，请稍后重试。')
+            finally:
+                self.server.simulations.release()
+            return self.send_json(result)
         changes = {'/api/alerts': alerts.change, '/api/quality': quality.change, '/api/maintenance': maintenance.change,
                    '/api/gap-jobs': gap_jobs.change}
         if request.path in changes and not request.query:
@@ -848,6 +878,7 @@ class DashboardServer(ThreadingHTTPServer):
         self.sessions = admin.Sessions(admin_dir or admin.admin_dir())
         self.analytics = threading.BoundedSemaphore(4)
         self.exports = threading.BoundedSemaphore(2)
+        self.simulations = threading.BoundedSemaphore(1)
         super().__init__(address, DashboardHandler)
 
 

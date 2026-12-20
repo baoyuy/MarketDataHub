@@ -10,6 +10,10 @@
 !notifier.py
 !workstation.py
 !lab.py
+!lab_inputs.py
+!lab_factors.py
+!lab_risk.py
+!experiments.py
 !performance.py
 !replay.py
 !atomic_file.py
