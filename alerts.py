@@ -115,10 +115,9 @@ def _tape(db, symbol, kind, market, stamp, received, side, price, qty, identity)
     try:
         db.execute('INSERT OR IGNORE INTO alert_tape VALUES(NULL,?,?,?,?,?,?,?,?,?)',
                    (kind, symbol, market, stamp, side, price, qty, price*qty, identity))
-    except sqlite3.Error:
-        # Legacy databases may not have the optional alert index yet. Never
-        # roll back a raw feed batch because a derived index is unavailable.
-        return
+    except sqlite3.OperationalError as error:
+        if str(error) != 'no such table: alert_tape':
+            raise  # Do not acknowledge an implicitly rolled-back batch.
 
 
 def _meets(value, threshold):
@@ -274,7 +273,8 @@ def _issues(db, now):
         issues.append('统计缺口')
     if health.get('growing') or health.get('queueAge', 0) > 300:
         issues.append('归档积压')
-    if collector.get('failed') or collector.get('restBackoff'):
+    flow = collector.get('ingest') or {}
+    if collector.get('failed') or collector.get('restBackoff') or flow.get('stalled') or flow.get('blocked'):
         issues.append('采集任务异常')
     return max(stamp or 0, heartbeat or 0), issues
 

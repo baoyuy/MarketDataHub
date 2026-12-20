@@ -59,6 +59,22 @@ def content_key(timestamp, payload):
     return f'{timestamp}:{digest}'
 
 
+def _initialize_queue(db):
+    # Install and seed under one writer lock. An old collector can still enqueue
+    # or drain after a rollback: the counters are maintained by SQLite itself.
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='queue_totals'").fetchone():
+            return
+        db.execute('CREATE INDEX raw_event_clock ON raw_events(event_time)')
+        db.execute('CREATE TABLE queue_totals(id INTEGER PRIMARY KEY CHECK(id=1), rows INTEGER NOT NULL)')
+        db.execute('INSERT INTO queue_totals SELECT 1,count(*) FROM raw_events')
+        for action, sign in (('INSERT', '+'), ('DELETE', '-')):
+            db.execute(f'''CREATE TRIGGER queue_{action} AFTER {action} ON raw_events BEGIN
+                UPDATE queue_totals SET rows=rows{sign}1 WHERE id=1;
+            END''')
+
+
 def database(path=None, initialize=False):
     path = path or DATA/'market.sqlite3'
     if initialize:
@@ -73,6 +89,23 @@ def database(path=None, initialize=False):
             CREATE TABLE IF NOT EXISTS candles(
                 symbol TEXT, frame TEXT, opened INTEGER, payload TEXT NOT NULL,
                 PRIMARY KEY(symbol,frame,opened)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS candle_revisions(
+                symbol TEXT, frame TEXT, opened INTEGER, revision INTEGER,
+                received INTEGER, source TEXT NOT NULL DEFAULT 'legacy', previous TEXT,
+                PRIMARY KEY(symbol,frame,opened,revision)) WITHOUT ROWID;
+            -- Only corrections duplicate a payload (the previous version). A
+            -- v1.3.0 writer cannot supply a source or receipt time; do not invent it.
+            CREATE TRIGGER IF NOT EXISTS candle_initial AFTER INSERT ON candles BEGIN
+                INSERT INTO candle_revisions(symbol,frame,opened,revision)
+                SELECT NEW.symbol,NEW.frame,NEW.opened,coalesce(max(revision),-1)+1
+                FROM candle_revisions WHERE symbol=NEW.symbol AND frame=NEW.frame AND opened=NEW.opened;
+            END;
+            CREATE TRIGGER IF NOT EXISTS candle_corrected AFTER UPDATE OF payload ON candles
+            WHEN NEW.payload<>OLD.payload BEGIN
+                INSERT INTO candle_revisions(symbol,frame,opened,revision,previous)
+                SELECT NEW.symbol,NEW.frame,NEW.opened,coalesce(max(revision),0)+1,OLD.payload
+                FROM candle_revisions WHERE symbol=NEW.symbol AND frame=NEW.frame AND opened=NEW.opened;
+            END;
             CREATE TABLE IF NOT EXISTS latest(
                 symbol TEXT, name TEXT, updated INTEGER, payload TEXT NOT NULL,
                 PRIMARY KEY(symbol,name)) WITHOUT ROWID;
@@ -113,6 +146,7 @@ def database(path=None, initialize=False):
                 bytes INTEGER NOT NULL, updated INTEGER NOT NULL);
         ''')
         archive_metrics.initialize(connection)
+        _initialize_queue(connection)
         series_quality.initialize(connection)
         stream_quality.initialize(connection)
         archive_metrics.initialize_intake(connection)
@@ -177,9 +211,17 @@ def queue_event(db, source, market, symbol, kind, timestamp, received, payload, 
 
 
 def archive_status(db):
-    pending, oldest, newest = db.execute(
-        'SELECT count(*),min(event_time),max(event_time) FROM raw_events').fetchone()
-    parts, rows, size, newest_part = archive_metrics.totals(db)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='queue_totals'").fetchone():
+        # Separate extrema allow two index seeks. One statement also prevents
+        # a concurrent queue -> archive commit from being counted twice.
+        pending, oldest, newest, parts, rows, size, newest_part = db.execute('''
+            SELECT q.rows, (SELECT min(event_time) FROM raw_events), (SELECT max(event_time) FROM raw_events),
+                   a.parts,a.rows,a.bytes,a.newest_ms
+            FROM queue_totals q CROSS JOIN archive_totals a WHERE q.id=1''').fetchone()
+    else:  # A read-only Web container may start before the schema upgrade.
+        pending, oldest, newest = db.execute(
+            'SELECT count(*),min(event_time),max(event_time) FROM raw_events').fetchone()
+        parts, rows, size, newest_part = archive_metrics.totals(db)
     return dict(pendingRows=pending, pendingOldestMs=oldest, pendingNewestMs=newest,
                 parts=parts, archivedRows=rows, sizeBytes=size, newestPartMs=newest_part)
 
@@ -221,7 +263,11 @@ def sample(db, symbol, name, timestamp, payload):
     queue_event(db, 'series', market, symbol, name, timestamp, received, payload, event_key)
 
 
-def save_bars(db, symbol, frame, bars, now):
+def save_bars(db, symbol, frame, bars, now, *, source='rest', received=None):
+    # The cutoff may predate an HTTP request, or come from an exchange clock.
+    # Record actual local receipt separately, even on historical backfill.
+    if received is None:
+        received = now_ms()
     width = WIDTH[frame.removeprefix('spot_')]
     cutoff = frame_start(frame, now)
     complete = [bar for bar in bars if bar[6] < cutoff]
@@ -238,7 +284,16 @@ def save_bars(db, symbol, frame, bars, now):
                                 DO UPDATE SET payload=excluded.payload WHERE candles.payload<>excluded.payload''',
                              (symbol, frame, bar[0], encode(bar)))
         if changed.rowcount:
-            queue_event(db, 'candle', market, symbol, frame, bar[0], now, bar, content_key(bar[0], bar))
+            key = symbol, frame, bar[0]
+            revision = db.execute('''SELECT max(revision) FROM candle_revisions
+                WHERE symbol=? AND frame=? AND opened=?''', key).fetchone()[0]
+            db.execute('''UPDATE candle_revisions SET received=?,source=?
+                WHERE symbol=? AND frame=? AND opened=? AND revision=?''', (received, source, *key, revision))
+            # A -> B -> A can happen before the first A has left raw_events.
+            # Keep the archive schema and the original candle JSON unchanged.
+            event_key = f'{content_key(bar[0], bar)}:r{revision}:{source}'
+            if not queue_event(db, 'candle', market, symbol, frame, bar[0], received, bar, event_key):
+                raise sqlite3.IntegrityError('K 线修订版本重复，取消本次提交')
     return len(complete)
 
 

@@ -10,6 +10,7 @@ window.Integrity = (() => {
     root.innerHTML = `
       <div class="panel-heading"><h2>数据完整性</h2><span class="muted" id="audit-time"></span></div>
       <div id="audit-stats"></div>
+      <p id="audit-ingest" class="note" hidden></p>
       <div class="mon-toolbar"><div class="mon-tabs" id="audit-tabs"></div><select id="audit-day" aria-label="巡检或写入日期 UTC"></select></div>
       <div id="audit-table" class="table-wrap"></div><p id="audit-note" class="note"></p>
       <p id="audit-backup" class="note"></p>`;
@@ -74,6 +75,13 @@ window.Integrity = (() => {
     if (!current) init(root);
     current = data;
     const { streams = {}, series = {}, backup } = data;
+    const f = data.ingest, line = byId('audit-ingest');
+    line.hidden = !f;
+    if (f) {
+      const status = f.stalled ? '接收超时' : f.blocked ? '提交受阻' : !f.enabled ? '空闲' : f.read ? '接收中' : '等待启动';
+      line.textContent = `行情管道 · ${status}　最近心跳 ${timeText(f.read)}　最近提交 ${timeText(f.committed)}　` +
+        `本次接收 ${price(f.received, 0)} / 已处理 ${price(f.processed, 0)}（含重放及控制消息）　待处理 ${f.waiting}　重试 ${f.retries}　超时重启 ${f.restarts}`;
+    }
     byId('audit-time').textContent = data.updated ? `观测 ${timeText(data.updated)} UTC+8` : '等待首轮巡检';
     const stats = [['待恢复连接', streams.open], ['待修补点', series.activeMissing ?? series.missing], ['累计补齐', series.repaired],
       ['未能恢复', series.unavailable], ['统计修订', series.revisions], ['队首等待', data.queueAge == null ? null : data.queueAge+'s']];

@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import signal
+import sqlite3
 import subprocess
 import threading
 import time
@@ -15,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import alerts
 import archive
 import backup
+import ingress
 import operations
 import compaction
 import series_quality
@@ -27,6 +29,7 @@ from storage import (CORE, DAY, DERIVATIVES, MINUTE, ROOT, WIDTH, cache_indicato
 
 STOP = threading.Event()
 BACKOFF = 0
+PULSE = ingress.Pulse()
 
 
 class PublicationPending(Exception):
@@ -139,7 +142,7 @@ def stream_event(db, event, now):
             if timestamp >= bar[6] and (not confirmed or confirmed[0] <= bar[0]):
                 # E is exchange time. A slightly slow host clock shouldn't delay
                 # a confirmed close until the scheduled REST run.
-                save_bars(db, symbol, frame, [bar], max(now, timestamp))
+                save_bars(db, symbol, frame, [bar], max(now, timestamp), source='websocket', received=received)
         elif bar[0] <= timestamp <= bar[6]:
             validate_bars([bar], WIDTH[unit], bar[6]+1)
             put(db, symbol, kind, timestamp, bar)
@@ -169,18 +172,19 @@ def save_depth(db, symbol, payload, prefix=''):
     sample(db, symbol, prefix+'depth', payload['T']//period*period, summary)
 
 
-def consume_batch(db, line):
+def consume_batch(db, line, read_at):
+    # The caller owns the transaction, including its durable batch acknowledgement.
     now = now_ms()
-    with db:
-        payload = json.loads(line)
-        for item in payload.values() if isinstance(payload, dict) else payload:
-            try:
-                stream_event(db, item, now)
-            except (IndexError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
-                logging.warning('invalid websocket item: %s', error)
+    payload = json.loads(line)
+    for item in payload.values() if isinstance(payload, dict) else payload:
+        try:
+            item.setdefault('received', read_at)
+            stream_event(db, item, now)
+        except (IndexError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
+            logging.warning('invalid websocket item: %s', error)
 
 
-def stop_stream(db, process):
+def stop_stream(db, process, spool=None):
     # The Go client flushes on SIGTERM. Drain stdout while waiting or its last
     # write can fill the pipe and stall the entire watchlist restart.
     process.terminate()
@@ -188,10 +192,13 @@ def stop_stream(db, process):
     # prefetched part of the last line isn't lost when switching to a timed wait.
     watchdog = threading.Timer(8, process.kill)
     watchdog.start()
+    inbox = spool or ingress.Spool(db, PULSE)
     try:
         for line in process.stdout:
-            consume_batch(db, line)
+            inbox.deliver(line, consume_batch, STOP, now_ms())
     finally:
+        if not spool:
+            inbox.close()
         process.stdout.close()
         if process.stdin:
             process.stdin.close()
@@ -199,16 +206,27 @@ def stop_stream(db, process):
         watchdog.cancel()
 
 
-def follow_stream(db, process, symbols):
+def follow_stream(db, process, symbols, spool=None):
+    inbox = spool or ingress.Spool(db, PULSE)
+    try:
+        _follow(db, process, symbols, inbox)
+    finally:
+        if not spool:
+            inbox.close()
+
+
+def _follow(db, process, symbols, spool):
     # Empty Go batches keep this loop responsive during a complete outage.
     next_check = next_heartbeat = 0
-    for line in process.stdout:
-        consume_batch(db, line)
+    for line in ingress.batches(process, PULSE, STOP):
+        spool.deliver(line, consume_batch, STOP, now_ms())
         if STOP.is_set():
             break
         elapsed = time.monotonic()
         if elapsed < next_check:
             continue
+        if spool.pending:
+            continue  # Don't block staging on a watch heartbeat during writer contention.
         next_check = elapsed+1
         now = now_ms()
         wanted = watchlist(db, now)
@@ -225,6 +243,7 @@ def follow_stream(db, process, symbols):
 
 def stream():
     db = database()
+    db.execute('PRAGMA busy_timeout=350')
     try:
         run_stream(db)
     finally:
@@ -232,8 +251,16 @@ def stream():
 
 
 def run_stream(db):
+    from contextlib import closing
+    from storage import DATA
+    with archive.exclusive(DATA, 'stream-supervisor'), closing(ingress.Spool(db, PULSE)) as spool:
+        _supervise(db, spool)
+
+
+def _supervise(db, spool):
     while not STOP.is_set():
         try:
+            spool.flush(consume_batch)
             now = now_ms()
             symbols = watchlist(db, now)
             with db:
@@ -245,9 +272,11 @@ def run_stream(db):
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             logging.info('stream started: %s', ','.join(symbols))
             try:
-                follow_stream(db, process, symbols)
+                follow_stream(db, process, symbols, spool)
             finally:
-                stop_stream(db, process)
+                stop_stream(db, process, spool)
+                if STOP.is_set():
+                    spool.flush(consume_batch)
         except Exception:
             logging.exception('stream failed')
         STOP.wait(2)
@@ -270,8 +299,11 @@ def archive_stream():
             except Exception as error:
                 failure = str(error)
                 logging.exception('archive failed')
-                with db:
-                    put(db, '', 'archive', now_ms(), dict(**archive_status(db), lastBatchRows=0, error=failure))
+                try:
+                    with db:
+                        put(db, '', 'archive', now_ms(), dict(**archive_status(db), lastBatchRows=0, error=failure))
+                except sqlite3.OperationalError:
+                    logging.exception('archive heartbeat delayed by database lock')
             STOP.wait(interval)
         for _ in range(3):
             if not archive.archive_once(db, limit=batch):
@@ -513,10 +545,16 @@ def serve():
                 if key not in active and now >= next_run.get(key, 0) and time.monotonic() >= BACKOFF:
                     next_run[key] = due
                     active[key] = workers.submit(execute, symbol, task, symbols)
-            with db:
-                put(db, '', 'collector', now, dict(symbols=symbols, failed=[':'.join(key) for key in failures if not key[0] or key[0] in symbols],
-                                                   waiting=[':'.join(key) for key in sorted(waiting) if key[0] in symbols],
-                                                   queued=len(active), restBackoff=max(0, int(BACKOFF-time.monotonic()))))
+            try:
+                with db:
+                    put(db, '', 'collector', now, dict(symbols=symbols,
+                        failed=[':'.join(key) for key in failures if not key[0] or key[0] in symbols],
+                        waiting=[':'.join(key) for key in sorted(waiting) if key[0] in symbols],
+                        ingest=PULSE.snapshot(now, bool(symbols)),
+                        queued=len(active), restBackoff=max(0, int(BACKOFF-time.monotonic()))))
+            except sqlite3.OperationalError:
+                # A transient write lock is exactly when we must not abandon the spool.
+                logging.exception('cannot update collector heartbeat')
             STOP.wait(1)
     stream_thread.join(timeout=10)
     compact_thread.join(timeout=5)

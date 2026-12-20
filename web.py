@@ -152,6 +152,9 @@ def service_status(payload, timestamp, now, ttl):
     if not isinstance(payload, dict) or age is None:
         return {'status': 'unavailable', 'ageSec': None}
     state = 'degraded' if payload.get('failed') or payload.get('restBackoff') else 'healthy'
+    flow = payload.get('ingest') or {}
+    if flow.get('stalled') or flow.get('blocked'):
+        state = 'degraded'
     if not -5000 <= now-timestamp <= ttl*1000:
         state = 'stale'
     return {**payload, 'status': state, 'ageSec': age}
@@ -369,7 +372,8 @@ def overview(data=DEFAULT_DATA, now=None, include_coverage=False):
             'database': {'available': db is not None,
                          'sizeMiB': round(database_path.stat().st_size/1048576, 2) if database_path.exists() else 0},
             'archive': archive,
-            'integrity': operations.summary(db, data, now, archive, include_coverage),
+            'integrity': operations.summary(db, data, now, archive, include_coverage,
+                                            services['collector'].get('ingest')),
             'latestAlert': alerts.latest(db),
             'quality': insights.quality(db, now) if include_coverage else [],
             'watchlist': {'symbols': configured, 'limit': MAX_WATCH},

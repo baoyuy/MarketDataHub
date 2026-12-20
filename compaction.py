@@ -300,6 +300,9 @@ def verify(root=DATA):
         if archive_metrics.totals(db)[:3] != (count, rows, size):
             raise ValueError('归档索引与汇总不一致')
         pending = db.execute('SELECT count(*) FROM raw_events').fetchone()[0]
+        if (db.execute("SELECT 1 FROM sqlite_master WHERE name='queue_totals'").fetchone()
+                and db.execute('SELECT rows FROM queue_totals WHERE id=1').fetchone() != (pending,)):
+            raise ValueError('待归档计数不一致')
         return dict(parts=count, archivedRows=rows, sizeBytes=size, pendingRows=pending)
 
 

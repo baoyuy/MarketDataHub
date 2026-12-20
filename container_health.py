@@ -11,7 +11,9 @@ from storage import DATA, database, get, now_ms
 def collector():
     db = database()
     try:
-        get(db, '', 'collector', now_ms(), 30_000)
+        flow = get(db, '', 'collector', now_ms(), 30_000).get('ingest', {})
+        if flow.get('blocked') or flow.get('stalled'):
+            raise ValueError('stream heartbeat or commit overdue')
         archive = get(db, '', 'archive', now_ms(), 30_000)
         if archive.get('error'):
             raise ValueError('archive worker failed: '+archive['error'])

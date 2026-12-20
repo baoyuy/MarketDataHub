@@ -79,7 +79,7 @@ def reports(db, now):
     return dict(days=days, intake=intake)
 
 
-def summary(db, data, now, archive, detailed=False):
+def summary(db, data, now, archive, detailed=False, ingest=None):
     if db is None:
         return dict(warnings=[])
     result = {}
@@ -91,6 +91,12 @@ def summary(db, data, now, archive, detailed=False):
     maintenance = archive.get('compaction') or {}
     saved = result['backup'] = backup.status(data)
     warnings = []
+    if ingest:
+        result['ingest'] = ingest
+        if ingest.get('stalled'):
+            warnings.append('行情接收心跳已过期')
+        if ingest.get('blocked'):
+            warnings.append('行情批次尚未提交，正在重试')
     if capacity['warning']:
         warnings.append(capacity['warning'])
     if maintenance.get('error') or maintenance.get('state') == 'blocked':

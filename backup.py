@@ -18,6 +18,7 @@ from pathlib import Path
 import archive
 import archive_metrics
 import compaction
+import ingress
 from atomic_file import write_atomic
 from storage import DATA, DAY, SYMBOL, encode, event_day, now_ms
 from hub_client import NAMES
@@ -150,6 +151,26 @@ def _ledger_stamp(root, target=None, stop=None):
     return signature.digest()
 
 
+def _pin_ingress(root, source, stop):
+    # Cut the receive side *before* pinning the market view. Batches arriving
+    # after this cut belong to a future snapshot. Never publish a snapshot
+    # missing a previously durable batch, nor copy a live SQLite file by hand.
+    path = root/'stream-spool.sqlite3'
+    for attempt in range(6):
+        _stop(stop)
+        pending = []
+        if os.path.lexists(path):
+            with closing(sqlite3.connect(_file(path).as_uri()+'?mode=ro', uri=True)) as spool:
+                pending = spool.execute('SELECT token FROM inbox ORDER BY id LIMIT 2').fetchall()
+        source.execute('BEGIN')
+        ack = source.execute('SELECT value FROM settings WHERE key=?', (ingress.ACK,)).fetchone()
+        if not pending or pending == [ack]:
+            return
+        source.rollback()
+        time.sleep(.1)
+    raise ValueError('行情缓冲仍有未确认批次，暂缓快照，请重试')
+
+
 def _database_snapshot(root, stage, stop, ledger_stamp):
     for suffix in ('-wal', '-shm', '-journal'):
         path = root/(DB+suffix)
@@ -162,7 +183,7 @@ def _database_snapshot(root, stage, stop, ledger_stamp):
             raise ValueError('在线备份要求 WAL 模式')
         # Pin a single WAL view. Without a read transaction, repeated commits
         # can keep restarting the online backup. Release it before copying parts.
-        source.execute('BEGIN')
+        _pin_ingress(root, source, stop)
         pages = source.execute('PRAGMA page_count').fetchone()[0]
         size = source.execute('PRAGMA page_size').fetchone()[0]
         _space(stage, pages*size+archive_metrics.totals(source)[2])

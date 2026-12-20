@@ -17,6 +17,7 @@
 !archive.py
 !archive_metrics.py
 !backup.py
+!ingress.py
 !operations.py
 !series_quality.py
 !stream_quality.py
