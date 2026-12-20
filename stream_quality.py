@@ -22,7 +22,33 @@ def initialize(db):
             source TEXT,market TEXT,kind TEXT,phase TEXT,slot INTEGER,minute INTEGER,
             samples INTEGER,total INTEGER,peak INTEGER,
             PRIMARY KEY(source,market,kind,phase,slot)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS stream_archive(
+            symbol TEXT, source TEXT, market TEXT, kind TEXT, through INTEGER, written INTEGER,
+            PRIMARY KEY(symbol,source,market,kind)) WITHOUT ROWID;
     ''')
+
+
+def archived(db, batch, written):
+    """Commit only alongside the actual published parts and queue removal.
+
+    A late historical event can advance the write clock without moving the
+    event-time high water mark. Neither proves earlier events are complete.
+    """
+    db.executemany('''INSERT INTO stream_archive VALUES(?,?,?,?,?,?)
+        ON CONFLICT(symbol,source,market,kind) DO UPDATE SET
+        through=max(through,excluded.through), written=excluded.written''',
+        ((*key, through, written) for key, through in batch.items()))
+
+
+def channel(kind):
+    """Match the stream groups in cmd/stream/main.go, not a whole exchange."""
+    if kind.startswith('spot_'):
+        return 'spot:market'
+    if kind in ('bookTicker', 'depth20'):
+        return 'futures:book'
+    if kind.startswith('kline_') and kind != 'kline_1m':
+        return 'futures:klines'
+    return 'futures:market'
 
 
 def measure(batch, source, market, kind, phase, delay):
@@ -113,8 +139,14 @@ def link(db, data, now):
         if symbol not in watched or stamp < watched[symbol]:
             continue  # A retiring connection can still have buffered messages.
         if up:
-            db.execute('''UPDATE stream_interruptions SET ended=max(started,?)
-                          WHERE symbol=? AND channel=? AND ended IS NULL''', (stamp, symbol, channel))
+            closed = db.execute('''UPDATE stream_interruptions SET ended=max(started,?)
+                                   WHERE symbol=? AND channel=? AND ended IS NULL''', (stamp, symbol, channel))
+            if closed.rowcount:
+                # An acknowledged reconnect is not a fresh push. Remember the
+                # boundary without scanning interruption history in Web.
+                db.execute('''INSERT INTO latest VALUES(?,?,?,'null') ON CONFLICT(symbol,name)
+                              DO UPDATE SET updated=max(updated,excluded.updated)''',
+                           (symbol, 'link:'+channel, stamp))
         else:
             _down(db, symbol, channel, stamp, '连接中断 · 不代表该时段已补齐')
 

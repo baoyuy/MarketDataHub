@@ -8,10 +8,12 @@ import threading
 from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
 
 import notifier
+import operations
 import research
-from storage import MINUTE, SYMBOL, database, frame_start, now_ms, put, watchlist
+from storage import MINUTE, SYMBOL, database, encode, frame_start, now_ms, put, watchlist
 
 
 STEP = 5*MINUTE
@@ -27,12 +29,13 @@ KINDS = {
     'basis': ('期现基差', '%', 0.001, 0.5, '同一 5 分钟收盘的合约相对现货溢价或折价幅度'),
     'book': ('盘口失衡', '%', 0.01, 50, '合约前十档买卖金额差的绝对值 ÷ 两侧总额'),
     'trade': ('聚合大单', 'USDT', TRADE_MIN, 500_000, '合约与现货分别监测单笔聚合成交金额'),
-    'health': ('采集异常', '项', 1, 1, '全部关注共用：行情断连、统计缺口、归档积压、采集任务异常'),
+    'health': ('采集异常', '项', 1, 1, '采集、归档、磁盘、备份与修补异常类别数；首次、升级和恢复时通知，不重复冷却提醒。阈值 1 另含站内采集心跳监测。'),
 }
 RULE_FIELDS = ('id', 'symbol', 'kind', 'threshold', 'cooldown', 'enabled', 'notify', 'updated')
 
 
 def initialize(db):
+    operations.initialize(db)
     db.executescript('''
         CREATE TABLE IF NOT EXISTS alert_rules(
             id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, kind TEXT NOT NULL,
@@ -45,6 +48,14 @@ def initialize(db):
             delivery TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS alert_last ON alert_events(rule_id,symbol,market,id DESC);
         CREATE INDEX IF NOT EXISTS alert_outbox ON alert_events(delivery,id) WHERE delivery IN ('queued','sending');
+        CREATE TABLE IF NOT EXISTS alert_health(
+            rule_id INTEGER, source TEXT, state TEXT NOT NULL, PRIMARY KEY(rule_id,source)) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS alert_health_reset AFTER UPDATE ON alert_rules BEGIN
+            DELETE FROM alert_health WHERE rule_id=OLD.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS alert_health_remove AFTER DELETE ON alert_rules BEGIN
+            DELETE FROM alert_health WHERE rule_id=OLD.id;
+        END;
         CREATE TABLE IF NOT EXISTS alert_tape(
             id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, symbol TEXT NOT NULL, market TEXT NOT NULL,
             stamp INTEGER NOT NULL, side TEXT NOT NULL, price REAL NOT NULL, qty REAL NOT NULL,
@@ -264,19 +275,75 @@ def _metrics(db, symbol, kinds, now):
 
 
 def _issues(db, now):
-    stamp, health = _fresh(db, '', 'integrity', now, 90_000)
-    heartbeat, collector = _fresh(db, '', 'collector', now, 90_000)
-    issues = []
-    if health.get('streams', {}).get('open'):
-        issues.append('行情断连')
-    if health.get('series', {}).get('activeMissing'):
-        issues.append('统计缺口')
-    if health.get('growing') or health.get('queueAge', 0) > 300:
-        issues.append('归档积压')
-    flow = collector.get('ingest') or {}
-    if collector.get('failed') or collector.get('restBackoff') or flow.get('stalled') or flow.get('blocked'):
-        issues.append('采集任务异常')
-    return max(stamp or 0, heartbeat or 0), issues
+    root = Path(db.execute('PRAGMA database_list').fetchone()[2]).parent
+    _, issues = operations.conditions(db, root, now)
+    return now, {key: level for key, (level, _) in issues.items()}
+
+
+def _health_changes(db, rules, now, source):
+    """Persist *transitions*, not a reminder for every poll after cooldown.
+
+    A separate channel lets the verifier report a dead collector without
+    clearing the collector's other incidents or reading notification secrets.
+    """
+    heartbeat = source == 'verifier'
+    selected = [r for r in rules if r['enabled'] and r['kind'] == 'health' and r['updated'] <= now
+                and (not heartbeat or r['threshold'] == 1)]
+    if not selected:
+        return []
+    if heartbeat:
+        beat = db.execute("SELECT updated FROM latest WHERE symbol='' AND name='collector'").fetchone()
+        issues = {} if beat and -5000 <= now-beat[0] <= 30_000 else {'采集器心跳过期或缺失': 2}
+    else:
+        _, issues = _issues(db, now)
+    previous = dict(db.execute('SELECT rule_id,state FROM alert_health WHERE source=?', (source,)))
+    changes = []
+    for rule in selected:
+        if heartbeat and not beat and now-rule['updated'] <= 30_000:
+            continue
+        before = json.loads(previous.get(rule['id'], '{}'))
+        after = issues if len(issues) >= rule['threshold'] else {}
+        if before == after:
+            continue
+        detail = None
+        if not after:
+            detail = ('采集器心跳已恢复' if heartbeat else '采集异常已恢复至阈值以下')
+            if issues:
+                detail += ' · 仍有：'+'、'.join(issues)
+        elif not before or any(level > before.get(key, 0) for key, level in after.items()):
+            label = '首次告警' if not before else '告警升级'
+            detail = f'{label} · {len(issues)} 项：'+'、'.join(issues)
+        changes.append((rule, source, after, len(issues), detail))
+    return changes
+
+
+def _save_health(db, changes, active, now):
+    # The caller owns the write transaction, including the outbox insert.
+    for rule, source, state, count, detail in changes:
+        rid = rule['id']
+        if active.get(rid) != rule:
+            continue
+        if state:
+            db.execute('INSERT OR REPLACE INTO alert_health VALUES(?,?,?)', (rid, source, encode(state)))
+        else:
+            db.execute('DELETE FROM alert_health WHERE rule_id=? AND source=?', (rid, source))
+        if detail:
+            delivery = 'queued' if source == 'collector' and rule['notify'] else 'web'
+            db.execute('INSERT INTO alert_events VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?)',
+                       (rid, '*', 'health', 'system', count, rule['threshold'], now, now, detail, None, delivery))
+
+
+def heartbeat(db, now):
+    """Verifier-only wall-clock watchdog. Must not depend on exchange-time freshness."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='alert_health'").fetchone():
+        return
+    if not _health_changes(db, _rules(db), now, 'verifier'):
+        return
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        # Check again after acquiring the writer lock: the collector may be back.
+        rules = {rule['id']: rule for rule in _rules(db)}
+        _save_health(db, _health_changes(db, rules.values(), now, 'verifier'), rules, now)
 
 
 def _signals(db, rules, symbols, now, cursor):
@@ -300,10 +367,6 @@ def _signals(db, rules, symbols, now, cursor):
             text = f'{venue} {label} {context} {value:,.6g} {unit}'.replace('  ', ' ')
             signals[key] = (rule, stamp, value, price, text)
 
-    if 'health' in targets:
-        stamp, issues = _issues(db, now)
-        if issues:
-            observe('health', '*', 'system', stamp, len(issues), context='、'.join(issues))
     for symbol in symbols:
         wanted = {key for key, group in targets.items() if key not in ('trade', 'liquidation', 'health') and
                   any(rule['symbol'] in ('*', symbol) for rule in group)}
@@ -346,10 +409,12 @@ def evaluate(db, now):
         db.execute('BEGIN')
         cursor = db.execute("SELECT value FROM settings WHERE key='alert_cursor'").fetchone()
         offset = int(cursor[0]) if cursor else 0
-        signals, current = _signals(db, list(_rules(db)), watchlist(db, now), now, offset)
+        rules = list(_rules(db))
+        signals, current = _signals(db, rules, watchlist(db, now), now, offset)
+        changes = _health_changes(db, rules, now, 'collector')
         beat = db.execute("SELECT updated FROM latest WHERE symbol='' AND name='alerts'").fetchone()
     states = notifier.load()[0] if not beat or now-beat[0] >= 15_000 else None
-    if not signals and current == offset and states is None:
+    if not signals and not changes and current == offset and states is None:
         return
     with db:
         db.execute('BEGIN IMMEDIATE')
@@ -359,9 +424,10 @@ def evaluate(db, now):
             db.execute('DELETE FROM alert_tape WHERE id<=?', (current-5000,))
         if current != offset:
             db.execute("INSERT OR REPLACE INTO settings VALUES('alert_cursor',?)", (str(current),))
-        if not signals:
+        if not signals and not changes:
             return
         active = {rule['id']: rule for rule in _rules(db) if rule['enabled']}
+        _save_health(db, changes, active, now)
         watch = set(watchlist(db, now)) | {'*'}
         for (rid, symbol, market), (rule, stamp, value, price, text) in signals.items():
             if active.get(rid) != rule or symbol not in watch:

@@ -376,7 +376,9 @@ test('radar and quality: signed rankings, aligned movers, follow, filtering and 
     const now = Date.now();
     const quality = [
       {symbol: 'BTCUSDT', feeds: [
-        {name: '盘口', state: 'ok', age: 1, time: now - 1000},
+        {name: '盘口', state: 'fallback', age: 120, time: now - 120000, channel: 'futures:book',
+          wsState: 'down', downSince: now-115000, restTime: now-2000, restReceived: now-1000,
+          archiveAt: now-118000, archiveThrough: now-120000, repair:'none'},
         {name: '1m 收盘', state: 'gap', age: 2, have: 59, expected: 60, time: now - 2000},
         {name: '强平快照', state: 'event', age: null, time: null}
       ]},
@@ -428,7 +430,8 @@ test('radar and quality: signed rankings, aligned movers, follow, filtering and 
     await page.locator('#chart canvas').first().waitFor();
     await page.locator('nav a[href="#system"]').click();
     await page.locator('[data-quality="problem"]').click();
-    assert.equal(await page.locator('#quality-rows tr').count(), 1);
+    assert.equal(await page.locator('#quality-rows tr').count(), 2);
+    assert.match(await page.locator('#quality-rows').textContent(), /盘口REST 兜底中断自.*事件至/);
     assert.match(await page.locator('#quality-rows').textContent(), /1m 收盘有缺口.*59 \/ 60/);
     assert.ok(await page.locator('#quality .table-wrap').evaluate((el) => el.scrollWidth <= el.clientWidth));
     await page.locator('[data-quality="event"]').click();
@@ -696,7 +699,8 @@ test('versions: verified release, preflight, plain-text notes and retry time on 
   const { page,url } = await dashboard(context);
   const release = {version:'v1.5.0', url:'https://github.com/baoyuy/MarketDataHub/releases/tag/v1.5.0', notes:'修补成交 <em>说明</em>'};
   const data = {current:{version:'v1.3.0',revision:'a'.repeat(40)},enabled:true,admin:true,oneClick:true,
-    latest:{version:'sha-bbbbbbb',revision:'b'.repeat(40),release},status:'available',retryAt:Date.now()+60000};
+    latest:{version:'sha-bbbbbbb',revision:'b'.repeat(40),release},status:'available',retryAt:Date.now()+60000,
+    checkedAt:Date.now(), cached:true, notesCached:true};
   const now = Date.now();
   await page.route('**/api/version*', route => route.fulfill({json:data}));
   await page.route('**/api/overview?coverage=1', route => route.fulfill({json:{generatedAt:now,
@@ -713,8 +717,13 @@ test('versions: verified release, preflight, plain-text notes and retry time on 
   assert.equal(await page.locator('#version-notes em').count(),0);
   await page.locator('#version-preflight').getByText('服务状态').waitFor();
   assert.match(await page.locator('#version-preflight').innerText(),/数据盘可用[\s\S]*增量备份待完成[\s\S]*超过 48 小时/);
-  assert.match(await page.locator('#version-retry').innerText(),/可再次检查：.*UTC\+8/);
+  assert.match(await page.locator('#version-retry').innerText(),/可再次检查：.*UTC\+8.*还需/);
+  assert.match(await page.locator('#version-diagnostic').innerText(),/最近核验.*说明来自缓存/);
   assert.ok(await page.locator('#version-panel').evaluate(el => el.scrollWidth <= el.clientWidth+1));
+  Object.assign(data, {serverTime:now, checkedAt:now-599900});
+  await page.locator('#version-check').click();
+  await page.locator('#version-status').getByText(/核验已过期/).waitFor();
+  assert.ok(await page.locator('#version-install').isHidden());
 });
 
 test('versions: one-click update, safe retry, reconnect and confirm rollback without a password', { timeout: 25000 }, async (context) => {
@@ -1196,6 +1205,10 @@ test('alerts: administrator creates, edits and pauses a rule, receives a live hi
     assert.equal(settings.status(), 200);
     assert.ok((await settings.json()).watch.includes('BTCUSDT'));
     await page.goto(`${url}/#alerts`);
+    await page.locator('#alert-kind').selectOption('health');
+    assert.ok(await page.locator('#alert-cooldown').isHidden());
+    assert.ok(await page.locator('#alert-symbol').isDisabled());
+    await page.locator('#alert-kind').selectOption('price');
     await page.locator('#alert-symbol').selectOption('BTCUSDT');
     await page.locator('#alert-kind').selectOption('trade');
     await page.locator('#alert-threshold').fill('500000');

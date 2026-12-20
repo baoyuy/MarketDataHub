@@ -74,11 +74,13 @@ def updater_request(**request):
     return response['code'], response['body']
 
 
-def version_info(check=None):
+def version_info(check=None, data=None):
     current = releases.current()
     result = dict(current=current, enabled=False, history=[], operation=None, admin=True, oneClick=False)
     if check in ('1', 'force'):
-        result.update(releases.check(current['revision'], force=check == 'force'))
+        result.update(releases.check(current['revision'], force=check == 'force',
+                                     display_path=data/'release-display.json' if data else None))
+        result['serverTime'] = now_ms()
     if current['revision']:
         try:
             code, info = updater_request(action='status')
@@ -599,7 +601,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if request.path == '/api/session':
                 return self.send_bytes(b'', '', HTTPStatus.NO_CONTENT)
             if request.path == '/api/version':
-                return self.send_json(version_info(parse_qs(request.query).get('check', [None])[0]))
+                return self.send_json(version_info(parse_qs(request.query).get('check', [None])[0], self.data_dir))
             if request.path == '/api/overview':
                 coverage_requested = parse_qs(request.query).get('coverage') == ['1']
                 return self.send_json(overview(self.data_dir, include_coverage=coverage_requested))

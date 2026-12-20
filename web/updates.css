@@ -1,4 +1,5 @@
 #version-retry { margin-top: 6px; color: var(--amber); font-size: 12px }
+#version-diagnostic { margin-top: 5px; font-size: 12px; line-height: 1.6 }
 #version-notes p { max-height: 9em; overflow: auto; white-space: pre-wrap; padding: 0 4px 0 2px }
 #version-preflight {
   display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 5px 8px;

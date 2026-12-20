@@ -173,7 +173,9 @@ def stream_event(db, event, now, timings=None):
         put(db, symbol, 'liquidation', timestamp, dict(time=order.get('T', timestamp), side=order.get('S'),
             orderType=order.get('o'), timeInForce=order.get('f'), quantity=order.get('q'), price=order.get('p'),
             averagePrice=order.get('ap'), status=order.get('X'), filledQuantity=order.get('z')))
-    put(db, symbol, 'ws:'+kind, timestamp, timestamp)
+    # The public quote cache can also be updated by REST. Store socket read
+    # time separately from the WS event clock (legacy payloads were scalars).
+    put(db, symbol, 'ws:'+kind, timestamp, dict(received=received))
 
 
 def save_depth(db, symbol, payload, prefix=''):
@@ -480,10 +482,12 @@ def collect_symbol(db, symbol, task):
         name, timestamp = {'ticker': ('ticker/24hr', 'closeTime'), 'mark': ('premiumIndex', 'time'),
                            'depth': ('depth', 'T'), 'ticker/bookTicker': ('ticker/bookTicker', 'time')}[task]
         row = request(public.BASE, '/fapi/v1/'+name, symbol=symbol)
+        received = now_ms()
         if task == 'depth':
             save_depth(db, symbol, row)
         else:
             put(db, symbol, task, row[timestamp], row)
+        put(db, symbol, 'rest:'+task, row[timestamp], dict(received=received))
 
 
 def execute(symbol, task, symbols):

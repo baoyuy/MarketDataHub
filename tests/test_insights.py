@@ -76,10 +76,10 @@ class InsightTests(unittest.TestCase):
         self.assertFalse(insights.quality(None, NOW))
         pair = storage.CORE[0]
         stamp = END+65_000
-        storage.put(self.db, pair, 'ticker', stamp-1500, {})
-        storage.put(self.db, pair, 'mark', stamp-21000, {})
+        storage.put(self.db, pair, 'ws:ticker', stamp-1500, stamp-1500)
+        storage.put(self.db, pair, 'ws:markPrice', stamp-21000, {})
         storage.put(self.db, pair, 'ws:kline_5m', stamp, {})
-        storage.put(self.db, pair, 'spot:ticker', stamp-25000, {})
+        storage.put(self.db, pair, 'ws:spot_ticker', stamp-25000, {})
         bars = candles('5m', 12)
         storage.save_bars(self.db, pair, '5m', bars[:5], stamp)
         storage.save_bars(self.db, pair, '5m', bars[6:], stamp)
@@ -100,6 +100,19 @@ class InsightTests(unittest.TestCase):
         self.assertEqual(feeds['1m 收盘']['expected'], 60)
         for key in ('历史持仓', '主动买卖比'):
             self.assertEqual((feeds[key]['time'], feeds[key]['have'], feeds[key]['state']), (END, 12, 'ok'))
+
+    def test_older_database_does_not_infer_socket_or_archive_from_merged_quotes(self):
+        pair = storage.CORE[0]
+        for table in ('stream_archive', 'stream_interruptions', 'stream_watch'):
+            self.db.execute('DROP TABLE '+table)
+        storage.put(self.db, pair, 'depth', NOW, {})
+        storage.put(self.db, pair, 'ws:depth20', NOW-120000, NOW-120000)
+        storage.put(self.db, pair, 'ticker', NOW, {})
+        feeds = {item['name']: item for item in insights.quality(self.db, NOW)[0]['feeds']}
+        self.assertEqual(feeds['24h 行情']['state'], 'missing')
+        self.assertEqual(feeds['盘口']['state'], 'late')
+        for key in ('archiveAt', 'archiveThrough', 'restTime', 'wsReceived'):
+            self.assertIsNone(feeds['盘口'][key])
 
     def test_quality_excludes_a_just_closed_bar_during_reconciliation_grace(self):
         pair = storage.CORE[0]

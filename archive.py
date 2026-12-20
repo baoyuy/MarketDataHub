@@ -147,9 +147,15 @@ def _archive_once(db, root, limit):
         parts.append((relative, *group, grouped[0][0], grouped[-1][0], len(grouped), size, checksum, profile))
     created = now_ms()
     timings = {}
-    for _, _, source, market, _, kind, _, received, key, _ in rows:
+    watermarks = {}
+    for _, _, source, market, symbol, kind, stamp, received, key, _ in rows:
         if source == 'websocket' and kind == 'kline_multi' and key:
             kind = key.partition(':')[0]
+        # Bound index writes by the distinct streams in this batch. Never let
+        # historical trade repairs or derived depth samples stand in for WS.
+        if source in ('websocket', 'candle', 'series') and kind not in ('market5m', 'depth', 'spot:depth'):
+            identity = symbol, source, market, kind
+            watermarks[identity] = max(stamp, watermarks.get(identity, stamp))
         stream_quality.measure(timings, source, market, kind, 'archive', created-received)
     with db:
         for *part, profile in parts:
@@ -159,6 +165,7 @@ def _archive_once(db, root, limit):
             archive_metrics.record(db, part[0], profile)
             archive_metrics.intake(db, created, part[2], part[3], part[6], part[7], profile, event_day=part[1])
         stream_quality.record(db, timings, created)
+        stream_quality.archived(db, watermarks, created)
         removed = db.execute('DELETE FROM raw_events WHERE id BETWEEN ? AND ?', (rows[0][0], rows[-1][0]))
         if removed.rowcount != len(rows):
             raise RuntimeError('归档队列已变化，取消本批登记')

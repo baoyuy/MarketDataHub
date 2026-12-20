@@ -15,14 +15,16 @@
   install.before(notice);
   install.setAttribute('aria-describedby', notice.id);
   const notes = element('details'), retry = element('p'), preflight = element('dl'), stages = element('ol');
-  for (const [name, node] of Object.entries({ notes, retry, preflight, stages })) {
+  const diagnostic = element('p', '', 'muted');
+  let countdown, expire;
+  for (const [name, node] of Object.entries({ notes, retry, diagnostic, preflight, stages })) {
     node.id = `version-${name}`;
     node.hidden = true;
   }
   preflight.setAttribute('aria-label', '更新前检查');
   preflight.setAttribute('aria-live', 'polite');
   stages.setAttribute('aria-label', '最近确认的操作进度');
-  get('status').after(retry);
+  get('status').after(diagnostic, retry);
   get('result').after(stages);
   notice.before(notes, preflight);
   const releases = get('release').href;
@@ -138,12 +140,14 @@
 
   function resetDetails() {
     generation++;
+    clearInterval(countdown);
+    clearTimeout(expire);
     notes.open = false;
-    notes.hidden = retry.hidden = preflight.hidden = stages.hidden = true;
+    diagnostic.hidden = notes.hidden = retry.hidden = preflight.hidden = stages.hidden = true;
   }
 
   function render({ current, latest, status, warning, enabled, history = [], operation, admin, oneClick,
-                    retryAt, releaseWarning }) {
+                    retryAt, releaseWarning, serverTime, lastSeen, checkedAt, cached, notesCached }) {
     resetDetails();
     showCurrent(current);
     const available = !warning && status === 'available' && latest?.revision && current.revision !== latest.revision;
@@ -157,6 +161,12 @@
       : status === 'current' ? '已是最新版本'
       : status === 'local' && latest ? `已发布 ${latest.version}` : '暂时无法确认最新版本');
     get('release').href = tagged ? release.url : latest?.url?.startsWith(repository) ? latest.url : releases;
+    if (timestamp(checkedAt) || timestamp(lastSeen?.checkedAt)) {
+      diagnostic.textContent = timestamp(checkedAt)
+        ? `${cached ? '最近核验' : '在线核验'} · ${timestamp(checkedAt)} UTC+8${notesCached ? ' · 说明来自缓存' : ''}`
+        : `上次记录 ${lastSeen.version} · ${timestamp(lastSeen.checkedAt)} UTC+8，仅供参考`;
+      diagnostic.hidden = false;
+    }
     if (tagged) {
       const summary = element('summary', `更新说明 · sha-${latest.revision.slice(0, 7)}`);
       summary.append(icon('chevron'));
@@ -165,10 +175,30 @@
     }
     const nextCheck = timestamp(retryAt);
     if (nextCheck) {
-      retry.textContent = `${releaseWarning || ''}可再次检查：${nextCheck} UTC+8`;
+      const until = performance.now() + retryAt - (timestamp(serverTime) ? serverTime : Date.now());
+      const tick = () => {
+        const left = Math.ceil((until - performance.now()) / 1000);
+        retry.textContent = left > 0
+          ? `${releaseWarning || ''}可再次检查：${nextCheck} UTC+8（还需 ${Math.floor(left/60)} 分 ${left%60} 秒）`
+          : '已到重试时间，可点击「检查更新」。';
+        if (left <= 0) clearInterval(countdown);
+      };
+      countdown = setInterval(tick, 1000);
+      tick();
       retry.hidden = false;
     }
     install.hidden = notice.hidden = !managed || !available;
+    if (available && timestamp(checkedAt) && timestamp(serverTime)) {
+      // The panel can remain open longer than a server-side offer. Expire it
+      // without polling or automatically replaying a privileged request.
+      expire = setTimeout(() => {
+        install.hidden = notice.hidden = notes.hidden = preflight.hidden = true;
+        install.onclick = null;
+        generation++;
+        toggle.querySelector('.dot').hidden = true;
+        get('status').textContent = '版本核验已过期，请重新检查。';
+      }, Math.max(0, Math.min(600000, checkedAt + 600000 - serverTime)));
+    }
     if (managed && available) inspect(generation);
     install.onclick = managed && available ? (event) => {
       if (event.detail <= 1) submit('update', latest.revision);
@@ -315,6 +345,7 @@
   });
 
   function close() {
+    clearInterval(countdown);
     panel.hidden = true;
     toggle.setAttribute('aria-expanded', 'false');
     notes.open = get('manual').open = get('history').open = false;

@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -30,6 +31,49 @@ TAGS = [dict(name='v1.5.0', commit=dict(sha=NEW))]
 
 
 class ReleasesTests(unittest.TestCase):
+    @patch('releases._cache', None)
+    @patch('releases._github')
+    def test_persist_only_display_hints_and_recheck_the_actual_build(self, github):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'release-display.json'
+            github.side_effect = available()+[RELEASE,TAGS]+available()+[TimeoutError()]
+            first = releases.check(OLD, display_path=path)
+            self.assertFalse(first['cached'])
+            self.assertTrue(releases.check(OLD, display_path=path)['cached'])
+            self.assertNotIn('available', path.read_text())
+            releases._cache = None
+            second = releases.check(OLD, display_path=path)
+            self.assertTrue(second['notesCached'])
+            self.assertEqual(second['latest'], first['latest'])
+            self.assertEqual(github.call_count, 6)
+            releases._cache = None
+            offline = releases.check(OLD, display_path=path)
+            self.assertIsNone(offline['latest'])
+            self.assertEqual(offline['lastSeen']['version'], 'v1.5.0')
+            self.assertEqual(offline['status'], 'unknown')
+            releases._cache = None
+            github.side_effect = [dict(workflow_runs=[run(head_sha='3'*40)]), available()[1], RELEASE, TAGS]
+            self.assertNotIn('release', releases.check(OLD, display_path=path)['latest'])
+
+    @patch('releases._cache', None)
+    @patch('releases.time.time', return_value=1000)
+    @patch('releases._github')
+    def test_restart_cooldown_never_authorizes_upgrade_or_caches_host(self, github, clock):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'display'
+            path.write_text('{bad')
+            limited = releases.RateLimited(Mock(getheader={'Retry-After':'900'}.get))
+            github.side_effect = available()+[limited]+available()+available()+[RELEASE,TAGS]
+            self.assertEqual(releases.check(OLD, display_path=path)['status'], 'available')
+            releases._cache = None
+            retry = releases.check(OLD, force=True, display_path=path)
+            self.assertIsNone(retry['latest'])
+            self.assertEqual(retry['retryAt'], 1900000)
+            self.assertEqual(github.call_count, 3)
+            self.assertEqual(releases.check_fresh(OLD)['status'], 'available')
+            clock.return_value = 1901
+            self.assertEqual(releases.check(OLD, display_path=path)['status'], 'available')
+
     def test_build_identity(self):
         with patch.dict(os.environ, MDH_REVISION=OLD, MDH_VERSION='v1.20.0'):
             self.assertEqual(releases.current(), dict(revision=OLD, version='v1.20.0'))

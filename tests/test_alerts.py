@@ -4,12 +4,15 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import alerts
 import collector
 import notifier
+import operations
 import storage
+import trade_repair
 
 
 NOW, BTC = 1_800_000_000_000, 'BTCUSDT'
@@ -201,7 +204,8 @@ class AlertTests(unittest.TestCase):
             self.bar('spot_5m', NOW, 99)
         self.assertFalse(self.evaluate(NOW+2*M))
 
-    def test_live_book_funding_and_health(self):
+    @patch('archive_metrics.shutil.disk_usage', return_value=SimpleNamespace(total=10**12, free=10**11))
+    def test_live_book_funding_and_health(self, disk):
         for kind in ('funding', 'book', 'health'):
             self.save(kind)
         depth = dict(bids=[[99, 3]]*10, asks=[[101, 1]]*10)
@@ -215,6 +219,150 @@ class AlertTests(unittest.TestCase):
             storage.put(self.db, '', 'integrity', NOW, dict(queueAge=500, streams=dict(open=1)))
         values = {e['kind']:e['value'] for e in self.evaluate()}
         self.assertEqual(values, dict(funding=-0.01, book=100*196/398, health=2))
+
+    @patch('archive_metrics.shutil.disk_usage', return_value=SimpleNamespace(total=10**12, free=10**11))
+    def test_shared_health_incidents_are_sanitized_persistent_and_transition_only(self, disk):
+        self.save('health', cooldown=1440, notify=True)
+        with self.db:
+            storage.put(self.db, '', 'compaction', NOW, dict(state='blocked', error='/private/error'))
+            self.db.execute("INSERT INTO archive_faults VALUES(NULL,'/private/file','x','secret',?,?,NULL)", (NOW,NOW))
+            self.db.execute("INSERT INTO backup_jobs VALUES(NULL,'full',NULL,'error',?,'/private/path')", (NOW,))
+        disk.return_value.free = 10**9
+        self.assertEqual(len(operations.summary(self.db, self.root, NOW, {'compaction': {'state': 'blocked'}})['warnings']), 4)
+        first, = self.evaluate()
+        self.assertEqual((first['value'], first['delivery']), (4, 'queued'))
+        for name in ('首次告警','磁盘容量','归档巡检异常','分片合并受阻','手动备份任务失败'):
+            self.assertIn(name, first['detail'])
+        self.assertNotIn('private', first['detail'])
+        self.assertNotIn('secret', first['detail'])
+        reopened = storage.database(self.path, initialize=True)
+        self.addCleanup(reopened.close)
+        alerts.evaluate(reopened, NOW+storage.DAY)
+        self.assertEqual(alerts.latest(reopened)['id'], first['id'])
+        with self.db:
+            storage.put(self.db, '', 'compaction', NOW+storage.DAY, dict(state='idle'))
+            storage.put(self.db, '', 'archive', NOW+storage.DAY, dict(error='secret'))
+        upgraded, _ = self.evaluate(NOW+storage.DAY+1)
+        self.assertIn('升级', upgraded['detail'])  # Same count, different condition.
+        self.assertIn('归档异常', upgraded['detail'])
+        self.assertNotIn('secret', upgraded['detail'])
+        with self.db:
+            self.db.execute('UPDATE archive_faults SET resolved=?', (NOW+storage.DAY,))
+            self.db.execute("INSERT INTO backup_jobs VALUES(NULL,'full',NULL,'done',?,'')", (NOW+storage.DAY,))
+            storage.put(self.db, '', 'archive', NOW+storage.DAY+2, dict(error=None))
+        disk.return_value.free = 10**11
+        recovered, _, _ = self.evaluate(NOW+storage.DAY+2)
+        self.assertEqual((recovered['value'], recovered['delivery']), (0, 'queued'))
+        self.assertIn('恢复', recovered['detail'])
+        self.assertEqual(len(self.evaluate(NOW+storage.DAY+3)), 3)
+
+    @patch('archive_metrics.shutil.disk_usage', return_value=SimpleNamespace(total=10**12, free=10**11))
+    def test_health_severity_threshold_recovery_and_rule_reset(self, disk):
+        rid = self.save('health', threshold=2)
+        def snapshot(connected, age):
+            with self.db:
+                storage.put(self.db, '', 'integrity', NOW, dict(growing=True, queueAge=age, streams={'open': int(not connected)}))
+            return self.evaluate()
+        self.assertFalse(snapshot(True, 60))
+        self.assertIn('首次', snapshot(False, 60)[0]['detail'])
+        self.assertIn('升级', snapshot(False, 301)[0]['detail'])
+        event, _, _ = snapshot(True, 301)
+        self.assertIn('恢复至阈值以下', event['detail'])
+        self.assertIn('仍有：归档积压', event['detail'])
+        self.assertEqual(event['value'], 1)
+        snapshot(False, 301)
+        with self.db:
+            alerts.change(self.db, rule('health', id=rid), NOW)
+        self.assertEqual(len(self.evaluate()), 5)
+        with self.db:
+            alerts.change(self.db, dict(action='delete', id=rid), NOW)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM alert_health').fetchone(), (0,))
+
+    @patch('archive_metrics.shutil.disk_usage', return_value=SimpleNamespace(total=10**12, free=10**11))
+    def test_verifier_heartbeat_is_independent_station_only_and_does_not_clear_other_incidents(self, disk):
+        self.save('health', notify=True)
+        self.save('health', threshold=2, notify=True)
+        with self.db:
+            storage.put(self.db, '', 'collector', NOW, {})
+            storage.put(self.db, '', 'compaction', NOW, {'state':'blocked'})
+        first, = self.evaluate()
+        self.assertEqual(first['delivery'], 'queued')
+        with patch('notifier.load', side_effect=AssertionError), patch('notifier.deliver', side_effect=AssertionError):
+            alerts.heartbeat(self.db, NOW+30_000)
+            self.assertEqual(alerts.latest(self.db)['id'], first['id'])
+            alerts.heartbeat(self.db, NOW+30_001)
+            alerts.heartbeat(self.db, NOW+90_000)
+            with self.db:
+                storage.put(self.db, '', 'collector', NOW+90_000, {})
+            alerts.heartbeat(self.db, NOW+90_000)
+            alerts.heartbeat(self.db, NOW+90_001)
+        recovered, expired, old = self.evaluate(NOW+90_002)
+        self.assertEqual(old, first)
+        self.assertIn('心跳过期', expired['detail'])
+        self.assertIn('心跳已恢复', recovered['detail'])
+        self.assertEqual([e['delivery'] for e in (recovered,expired)], ['web','web'])
+
+    def test_health_state_and_event_commit_together(self):
+        self.save('health')
+        with self.db:
+            self.db.execute("""CREATE TRIGGER fail_event BEFORE INSERT ON alert_events BEGIN
+                              SELECT RAISE(ABORT, 'test'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            alerts.heartbeat(self.db, NOW)
+        self.assertFalse(self.db.execute('SELECT * FROM alert_health').fetchall())
+        with self.db:
+            self.db.execute('DROP TRIGGER fail_event')
+        alerts.heartbeat(self.db, NOW)
+        self.assertIn('首次', alerts.latest(self.db)['detail'])
+
+    @patch('archive_metrics.shutil.disk_usage', return_value=SimpleNamespace(total=10**12, free=10**11))
+    def test_health_recovery_requires_matching_target_not_retry_or_another_success(self, disk):
+        self.save('health', notify=True)
+        def daily(symbol, state, stamp, error=''):
+            self.db.execute('''INSERT INTO official_jobs(symbol,market,day,state,updated,error)
+                VALUES(?,'futures','2025-03-01',?,?,?)''', (symbol,state,stamp,error))
+        with self.db:
+            storage.stream_quality.reconcile(self.db, [BTC], NOW)
+            trade_repair.observe(self.db, BTC, 'futures', 1, NOW)
+            trade_repair.observe(self.db, BTC, 'futures', 50_000_002, NOW)
+            daily(BTC,'error',NOW)
+            self.db.execute("INSERT INTO series_gaps VALUES(?, 'openInterestHist',0,600000,'unavailable',3,0,?)", (BTC,NOW))
+        with patch('operations.maintenance.backup_summary', return_value={'state':'error'}) as scheduled:
+            first, = self.evaluate()
+            self.assertEqual(first['value'], 4)
+            for name in ('统计修补失败','成交修补失败','官方日包核对失败','定时备份失败'):
+                self.assertIn(name, first['detail'])
+            with self.db:
+                trade_repair.retry(self.db, 1, NOW+1)
+                daily('ETHUSDT','done',NOW+1)
+                daily(BTC,'error',NOW+1,'已关闭自动核对')
+                daily(BTC,'running',NOW+1)
+                self.db.execute("INSERT INTO series_gaps VALUES('ETHUSDT','openInterestHist',0,0,'repaired',1,0,?)", (NOW+1,))
+                for t in (0,600000):
+                    storage.sample(self.db, BTC, 'openInterestHist', t, {})
+            scheduled.return_value = {'state':'working'}
+            self.assertEqual(self.evaluate(NOW+1), [first])
+            self.assertEqual(len(alerts._issues(self.db, NOW+1)[1]), 4)
+            with self.db:
+                self.db.execute("UPDATE trade_gaps SET state='done'")
+                self.db.execute("UPDATE official_jobs SET state='done' WHERE state='running'")
+                storage.sample(self.db, BTC, 'openInterestHist', 300000, {})
+            self.assertEqual(self.evaluate(NOW+2), [first])
+            self.assertEqual(set(alerts._issues(self.db, NOW+2)[1]), {'定时备份失败'})
+            scheduled.return_value = {'state':'verified'}
+            self.assertIn('恢复', self.evaluate(NOW+3)[0]['detail'])
+
+    def test_daily_legacy_fault_projection_ignores_matched_success_and_preserves_history(self):
+        with self.db:
+            self.db.execute("DELETE FROM settings WHERE key='alert_daily_seeded'")
+            self.db.execute('DROP TRIGGER alert_daily_insert')
+            for symbol, state in [(BTC,'error'),('ETHUSDT','error'),('ETHUSDT','done')]:
+                self.db.execute('''INSERT INTO official_jobs(symbol,market,day,state,updated)
+                    VALUES(?,'spot','2025-03-01',?,?)''', (symbol,state,NOW))
+        for _ in range(2):
+            alerts.initialize(self.db)
+        self.assertEqual(self.db.execute('SELECT symbol FROM alert_daily_faults').fetchall(), [(BTC,)])
+        self.assertEqual(self.db.execute('SELECT count(*) FROM official_jobs').fetchone(), (3,))
 
     def test_liquidation_requires_actual_fills_and_is_not_a_trade(self):
         self.save('liquidation')

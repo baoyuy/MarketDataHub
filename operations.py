@@ -14,6 +14,38 @@ from storage import (DATA, DAY, DERIVATIVES, MINUTE, database, encode, event_day
                      now_ms, put, watchlist)
 
 
+def initialize(db):
+    """Index unresolved work only. The history itself remains append-only."""
+    # Daily checks can run for many symbols over years. Project one open
+    # incident per target rather than replaying every historical attempt on
+    # each dashboard refresh. Triggers also cover writes by a rolled-back app.
+    db.executescript('''
+        BEGIN IMMEDIATE;
+        CREATE INDEX IF NOT EXISTS alert_failed_trade ON failed_ranges(gap);
+        CREATE INDEX IF NOT EXISTS alert_failed_series ON series_gaps(symbol,name,start,end)
+            WHERE state IN ('unavailable','unsupported','expired');
+        CREATE TABLE IF NOT EXISTS alert_daily_faults(
+            day TEXT, symbol TEXT, market TEXT, PRIMARY KEY(day,symbol,market)) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS alert_daily_insert AFTER INSERT ON official_jobs
+            WHEN NEW.state IN ('error','done') AND NEW.error<>'已关闭自动核对' BEGIN
+            DELETE FROM alert_daily_faults WHERE day=NEW.day AND symbol=NEW.symbol AND market=NEW.market;
+            INSERT OR IGNORE INTO alert_daily_faults SELECT NEW.day,NEW.symbol,NEW.market WHERE NEW.state='error';
+        END;
+        CREATE TRIGGER IF NOT EXISTS alert_daily_update AFTER UPDATE OF state ON official_jobs
+            WHEN NEW.state IN ('error','done') AND NEW.error<>'已关闭自动核对' BEGIN
+            DELETE FROM alert_daily_faults WHERE day=NEW.day AND symbol=NEW.symbol AND market=NEW.market;
+            INSERT OR IGNORE INTO alert_daily_faults SELECT NEW.day,NEW.symbol,NEW.market WHERE NEW.state='error';
+        END;
+        COMMIT;
+    ''')
+    with db:
+        if db.execute("INSERT OR IGNORE INTO settings VALUES('alert_daily_seeded',1)").rowcount:
+            db.execute('''INSERT OR IGNORE INTO alert_daily_faults
+                SELECT day,symbol,market FROM official_jobs j WHERE state='error' AND error<>'已关闭自动核对'
+                AND NOT EXISTS (SELECT 1 FROM official_jobs d WHERE d.day=j.day AND d.symbol=j.symbol
+                    AND d.market=j.market AND d.id>j.id AND d.state='done')''')
+
+
 def daily(db, now):
     # Report the previous UTC day as observed at the first audit after 00:05.
     # Do not assume that the watchlist was active for all 24 hours.
@@ -83,45 +115,93 @@ def reports(db, now):
     return dict(days=days, intake=intake)
 
 
-def summary(db, data, now, archive, detailed=False, ingest=None):
-    if db is None:
-        return dict(warnings=[])
-    result = {}
-    snapshot = db.execute("SELECT updated,payload FROM latest WHERE symbol='' AND name='integrity'").fetchone()
-    if snapshot:
-        result = json.loads(snapshot[1])
-        result['updated'] = snapshot[0]
+def conditions(db, data, now, archive=None, ingest=None):
+    """One set of fixed, path-free incident labels for the banner and notification rules.
+
+    Keys identify conditions, not individual polls. Severity 2 is an escalation
+    from a warning (1), e.g. low free space after a capacity forecast warning.
+    """
+    updated, result = maintenance._latest(db, 'integrity')
+    if updated is not None:
+        result['updated'] = updated
+    heartbeat, collector = maintenance._latest(db, 'collector')
+    if archive is None:
+        stamp, archive = maintenance._latest(db, 'archive')
+        if stamp is not None:
+            archive['ageSec'] = round(max(0, now-stamp)/1000, 1)
+        _, archive['compaction'] = maintenance._latest(db, 'compaction')
     capacity = archive.get('storage') or archive_metrics.capacity(db, data, now)
     merge = archive.get('compaction') or {}
     saved = result['backup'] = maintenance.backup_summary(db, data)
-    warnings = []
+    issues = {}
+    if heartbeat is not None:
+        if collector.get('failed') or collector.get('restBackoff'):
+            issues['采集任务异常'] = (1, '采集任务失败或 REST 限流等待')
+        ingest = ingest or collector.get('ingest')
     if ingest:
         result['ingest'] = ingest
         if ingest.get('stalled'):
-            warnings.append('行情接收心跳已过期')
+            issues['行情接收超时'] = (2, '行情接收心跳已过期')
         if ingest.get('blocked'):
-            warnings.append('行情批次尚未提交，正在重试')
-    if capacity['warning']:
-        warnings.append(capacity['warning'])
+            issues['行情入库受阻'] = (2, '行情批次尚未提交，正在重试')
     forecast = disk_capacity.warning(db, data, now)
-    if forecast and forecast not in warnings:
-        warnings.append(forecast)
+    if capacity['warning'] or forecast:
+        free = capacity.get('freeBytes')
+        critical = free is None or free < max(1024**3, ((capacity.get('totalBytes') or 0)+9)//10)
+        issues['磁盘容量'] = (2 if critical else 1, capacity['warning'] or forecast)
     if scrub.has_faults(db):
-        warnings.append('在线归档巡检发现异常，请在系统状态中核对分片')
+        issues['归档巡检异常'] = (2, '在线归档巡检发现异常，请在系统状态中核对分片')
     if merge.get('error') or merge.get('state') == 'blocked':
-        warnings.append('分片合并受阻')
+        issues['分片合并受阻'] = (2, '分片合并受阻')
     if archive.get('error') or (archive.get('ageSec') or 0) > 30:
-        warnings.append('归档异常或心跳已过期')
-    if saved['state'] == 'error':
-        warnings.append('最近一次备份失败')
-    if snapshot and now-snapshot[0] > 90_000:
-        warnings.append('完整性监测已过期')
+        issues['归档异常'] = (2, '归档异常或心跳已过期')
+    tables = {name for name, in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
+        AND name IN ('backup_jobs','trade_gaps','failed_ranges','alert_daily_faults','series_gaps','alert_health')""")}
+    if saved.get('state') == 'error':
+        issues['定时备份失败'] = (2, '最近一次定时备份失败或状态异常')
+    elif saved.get('state') == 'working' and 'alert_health' in tables and any(
+            '定时备份失败' in json.loads(row[0]) for row in db.execute(
+                "SELECT state FROM alert_health WHERE source='collector'")):
+        issues['定时备份失败'] = (2, '定时备份失败后正在重试，等待验证')
+    if 'backup_jobs' in tables and db.execute("""SELECT state FROM backup_jobs WHERE state IN ('done','error')
+            ORDER BY id DESC LIMIT 1""").fetchone() == ('error',):
+        issues['手动备份任务失败'] = (2, '最近一次手动备份、校验或演练失败')
+    if updated is not None and not -5000 <= now-updated <= 90_000:
+        issues['完整性监测超时'] = (2, '完整性监测已过期')
     if result.get('growing') or result.get('queueAge', 0) > 300:
-        warnings.append('归档队列积压')
+        issues['归档积压'] = (2 if result.get('queueAge', 0) > 300 else 1, '归档队列积压')
     if result.get('streams', {}).get('open'):
-        warnings.append('存在未恢复的行情连接')
+        issues['行情断连'] = (2, '存在未恢复的行情连接')
     if result.get('series', {}).get('activeMissing'):
-        warnings.append('衍生品统计有待修补缺口')
+        issues['统计缺口'] = (1, '衍生品统计有待修补缺口')
+    # A retry is not a recovery: the same gap must leave the active states.
+    if 'trade_gaps' in tables and (db.execute("SELECT 1 FROM trade_gaps WHERE state='unavailable' LIMIT 1").fetchone()
+            or 'failed_ranges' in tables and db.execute("""SELECT 1 FROM trade_gaps g
+                WHERE g.state IN ('pending','daily') AND EXISTS (
+                    SELECT 1 FROM failed_ranges f WHERE f.gap=g.id) LIMIT 1""").fetchone()):
+        issues['成交修补失败'] = (2, '存在修补失败的聚合成交区段，请在数据质量中核对')
+    if 'alert_daily_faults' in tables and db.execute('SELECT 1 FROM alert_daily_faults LIMIT 1').fetchone():
+        issues['官方日包核对失败'] = (2, '存在核对失败且尚未重新验证的官方日包')
+    # A failed series range may later be filled by a routine REST overlap.
+    # Check the indexed first point before counting any large expired range.
+    if 'series_gaps' in tables and db.execute("""SELECT 1 FROM series_gaps g
+            WHERE g.state IN ('unavailable','unsupported','expired') AND (
+              NOT EXISTS (SELECT 1 FROM series WHERE symbol=g.symbol AND name=g.name AND observed=g.start)
+              OR (SELECT count(*) FROM series WHERE symbol=g.symbol AND name=g.name
+                  AND observed BETWEEN g.start AND g.end AND (observed-g.start)%300000=0)<(g.end-g.start)/300000+1)
+            LIMIT 1""").fetchone():
+        issues['统计修补失败'] = (2, '存在修补失败且仍未补齐的衍生品统计区段')
+    return result, issues
+
+
+def summary(db, data, now, archive, detailed=False, ingest=None):
+    if db is None:
+        return dict(warnings=[])
+    result, issues = conditions(db, data, now, archive, ingest)
+    warnings = [text for _, text in issues.values()]
+    stamp = db.execute("SELECT updated FROM latest WHERE symbol='' AND name='collector'").fetchone()
+    if stamp and not -5000 <= now-stamp[0] <= 30_000:
+        warnings.append('采集器心跳已过期')
     if detailed:
         result.update(reports(db, now))
         return dict(result, warnings=warnings)

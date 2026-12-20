@@ -7,7 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import archive
 import collector
+import insights
 import storage
 import stream_quality
 
@@ -25,11 +27,104 @@ class StreamQualityTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
         self.db = storage.database(Path(tmp.name)/'market.sqlite3', initialize=True)
         self.addCleanup(self.db.close)
 
     def status(self):
         return stream_quality.status(self.db, NOW)
+
+    def feeds(self, now=NOW):
+        return {row['name']: row for row in insights.quality(self.db, now)[0]['feeds']}
+
+    def test_rest_refresh_is_not_ws_recovery(self):
+        stream_quality.reconcile(self.db, (BTC,), NOW-180000)
+        for name, task, kind, stamp in [('盘口', 'depth', 'depth20', 'T'),
+                                       ('最优报价', 'ticker/bookTicker', 'bookTicker', 'time'),
+                                       ('24h 行情', 'ticker', 'ticker', 'closeTime'),
+                                       ('标记价格', 'mark', 'markPrice', 'time')]:
+            storage.put(self.db, BTC, 'ws:'+kind, NOW-120000, dict(received=NOW-119900))
+            row = {stamp: NOW-200, 'bids': [['1','2']], 'asks': [['3','4']]}
+            with patch.object(collector, 'request', return_value=row), patch.object(collector, 'now_ms', return_value=NOW):
+                collector.collect_symbol(self.db, BTC, task)
+            feed = self.feeds()[name]
+            self.assertEqual((feed['state'], feed['wsState']), ('fallback', 'late'))
+            self.assertEqual((feed['time'], feed['wsReceived']), (NOW-120000, NOW-119900))
+            self.assertEqual((feed['restTime'], feed['restReceived']), (NOW-200, NOW))
+            self.assertEqual(self.feeds(NOW+20000)[name]['state'], 'late')
+        collector.stream_event(self.db, dict(symbol=BTC, kind='depth20', received=NOW+9,
+                               data=dict(E=NOW+1, b=[['1','2']], a=[['3','4']])), NOW+10)
+        feed = self.feeds(NOW+10)['盘口']
+        self.assertEqual((feed['state'], feed['wsReceived'], feed['restTime']), ('ok', NOW+9, NOW-200))
+        self.assertIsNone(feed['archiveAt'])
+        link = dict(symbols=[BTC], channel='futures:book', time=NOW+11, up=False)
+        stream_quality.link(self.db, link, NOW+11)
+        self.assertEqual(self.feeds(NOW+11)['盘口']['state'], 'down')
+        self.assertEqual(self.feeds(NOW+11)['最优报价']['state'], 'down')
+        storage.put(self.db, BTC, 'rest:depth', NOW, dict(received=NOW+12))
+        self.assertEqual(self.feeds(NOW+12)['盘口']['state'], 'down')  # quote still newer than REST
+        storage.put(self.db, BTC, 'rest:depth', NOW+12, dict(received=NOW+13))
+        storage.put(self.db, BTC, 'depth', NOW+12, {})
+        self.assertEqual(self.feeds(NOW+13)['盘口']['state'], 'fallback')
+        stream_quality.link(self.db, dict(link, up=True, time=NOW+14), NOW+14)
+        self.assertEqual(self.feeds(NOW+14)['盘口']['state'], 'waiting')
+
+    def test_disconnected_channel_overrides_recent_quote_not_quiet_event(self):
+        stream_quality.reconcile(self.db, (BTC,), NOW-5000)
+        for kind in ('kline_1m', 'kline_5m', 'spot_kline_1m', 'markPrice', 'bookTicker'):
+            storage.put(self.db, BTC, 'ws:'+kind, NOW-1000, dict(received=NOW-990))
+        link = dict(symbols=[BTC], channel='futures:market', time=NOW-500, up=False)
+        stream_quality.link(self.db, link, NOW)
+        feeds = self.feeds()
+        for name in ('1m 推送', '标记价格', '合约成交', '强平快照'):
+            self.assertEqual((feeds[name]['state'], feeds[name]['downSince']), ('down', NOW-500))
+        for name in ('5m 推送', '现货 1m 推送', '最优报价'):
+            self.assertEqual(feeds[name]['state'], 'ok')
+        self.assertEqual(feeds['现货成交']['state'], 'event')
+        stream_quality.link(self.db, dict(link, up=True, time=NOW), NOW)
+        feeds = self.feeds()
+        self.assertEqual(feeds['1m 推送']['state'], 'waiting')
+        self.assertEqual(feeds['合约成交']['state'], 'event')
+        self.assertEqual(feeds['强平快照']['state'], 'event')
+        self.assertEqual(feeds['合约成交']['repair'], 'trade')
+        self.assertEqual(feeds['强平快照']['repair'], 'none')
+
+    def test_archive_watermarks_are_atomic_scoped_and_monotone_for_backfill(self):
+        def part(root, group, rows):
+            return archive.part_path(group, rows[0][0], rows[-1][0]), 1, 'checksum', None
+
+        def drain(written):
+            with patch.object(archive, '_write_part', side_effect=part), patch.object(archive, 'now_ms', return_value=written):
+                archive.archive_once(self.db, self.root)
+
+        with self.db:
+            for source, market, kind, stamp, key in [('websocket', 'futures', 'aggTrade', NOW-50, '2'),
+                                                    ('websocket', 'futures', 'aggTrade', NOW-60, '1'),
+                                                    ('daily-repair', 'spot', 'aggTrade', NOW-10, '9'),
+                                                    ('websocket', 'futures', 'kline_multi', NOW-25, 'kline_5m:1'),
+                                                    ('candle', 'spot', 'spot_5m', NOW-300000, 'bar'),
+                                                    ('series', 'futures', 'openInterest', NOW-16, 'oi')]:
+                storage.queue_event(self.db, source, market, BTC, kind, stamp, NOW, {}, key)
+        self.db.execute('''CREATE TRIGGER no_drain BEFORE DELETE ON raw_events
+                           BEGIN SELECT RAISE(ABORT, 'busy'); END''')
+        with self.assertRaises(sqlite3.IntegrityError):
+            drain(NOW+100)
+        self.assertIsNone(self.feeds()['合约成交']['archiveAt'])
+        self.db.execute('DROP TRIGGER no_drain')
+        drain(NOW+200)
+        rows = self.feeds(NOW+200)
+        self.assertEqual(rows['合约成交']['archiveThrough'], NOW-50)
+        self.assertEqual(rows['5m 推送']['archiveThrough'], NOW-25)
+        self.assertEqual(rows['现货 5m 收盘']['archiveThrough'], NOW)
+        self.assertEqual(rows['持仓量']['archiveThrough'], NOW-16)
+        self.assertIsNone(rows['现货成交']['archiveAt'])
+        self.assertIsNone(rows['5m 收盘']['archiveAt'])
+        with self.db:
+            storage.queue_event(self.db, 'websocket', 'futures', BTC, 'aggTrade', NOW-10000, NOW, {}, '0')
+        drain(NOW+500)
+        rows = self.feeds(NOW+500)
+        self.assertEqual((rows['合约成交']['archiveThrough'], rows['合约成交']['archiveAt']), (NOW-50, NOW+500))
+        self.assertEqual(rows['5m 推送']['archiveAt'], NOW+200)
 
     def test_timing_windows_skip_missing_clocks_and_expire(self):
         messages = [dict(trade(NOW-100-i*10, i),received=NOW-50) for i in (1,2)]

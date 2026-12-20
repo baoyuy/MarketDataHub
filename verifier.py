@@ -2,9 +2,12 @@
 
 import logging
 import os
+import threading
 import time
+from contextlib import closing
 from datetime import datetime, timedelta
 
+import alerts
 from storage import (DATA, MINUTE, WIDTH, atomic_json, bars_from, database, encode, get, now_ms,
                      public, tail)
 from analyze import store
@@ -66,8 +69,23 @@ def verify(db, folder, now):
     return result
 
 
+def watch_collector():
+    # Forecast verification may wait for REST or a fresh exchange clock. Keep
+    # this local heartbeat observer independent of both, with its own connection.
+    while True:
+        try:
+            with closing(database()) as db:
+                while True:
+                    alerts.heartbeat(db, now_ms())
+                    time.sleep(10)
+        except Exception:
+            logging.exception('collector heartbeat monitor unavailable')
+            time.sleep(10)
+
+
 def serve():
     db = database()
+    threading.Thread(target=watch_collector, daemon=True, name='collector-watch').start()
     completed = {}
     failed = set()
     while True:

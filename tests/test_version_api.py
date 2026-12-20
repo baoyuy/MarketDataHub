@@ -68,7 +68,9 @@ class VersionApiTests(DashboardCase):
             self.assertFalse(result['enabled'])
             self.assertFalse(result['oneClick'])
             self.assertEqual(result['latest'], TARGET)
-            self.check.assert_called_with(CURRENT['revision'], force=force)
+            self.assertIsInstance(result['serverTime'], int)
+            self.check.assert_called_with(CURRENT['revision'], force=force,
+                                          display_path=self.root/'data/release-display.json')
 
     def test_reject_untrusted_origins_and_headers_before_contacting_host(self):
         self.login()

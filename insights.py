@@ -6,6 +6,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 import performance
+import stream_quality
 from storage import DERIVATIVES, MARKET_SYMBOL, MINUTE, SYMBOL, WIDTH, frame_start, watchlist
 from scorecard import counts, read_ledger
 
@@ -76,24 +77,88 @@ def quality(db, now):
     sources = []
     if db is None:
         return sources
+    tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master
+        WHERE name IN ('stream_archive','stream_interruptions','stream_watch')""")}
     for symbol in watchlist(db, now):
-        stamps = dict(db.execute('SELECT name,updated FROM latest WHERE symbol=?', (symbol,)))
+        # Do not read the sizeable heatmap snapshots or scan archived files.
+        stamps, receipt = {}, {}
+        for key, stamp, payload in db.execute('''SELECT name,updated,
+                CASE WHEN name GLOB 'ws:*' OR name GLOB 'rest:*' THEN payload END FROM latest WHERE symbol=?
+                AND (name GLOB 'ws:*' OR name GLOB 'rest:*' OR name GLOB 'link:*'
+                     OR name IN ('openInterest','depth','ticker','mark','ticker/bookTicker'))''', (symbol,)):
+            stamps[key] = stamp
+            if key.startswith(('ws:', 'rest:')):
+                data = json.loads(payload)
+                if isinstance(data, dict) and type(data.get('received')) is int:
+                    receipt[key] = data['received']
+        published = {}
+        if 'stream_archive' in tables:
+            published = {(source, market, kind): (through, written) for source, market, kind, through, written in
+                         db.execute('SELECT source,market,kind,through,written FROM stream_archive WHERE symbol=?',
+                                    (symbol,))}
+        offline = {}
+        if 'stream_interruptions' in tables:
+            offline = dict(db.execute('''SELECT channel,started FROM stream_interruptions
+                                         WHERE symbol=? AND ended IS NULL''', (symbol,)))
+        watch = db.execute('SELECT since FROM stream_watch WHERE symbol=?',
+                           (symbol,)).fetchone() if 'stream_watch' in tables else None
+        since = watch[0] if watch else 0
         feeds = []
 
-        def add(name, stamp, ttl=None, have=None, expected=None):
+        def add(name, stamp, key, repair, ttl=None, have=None, expected=None, offset=0):
             age = round((now-stamp)/1000, 1) if stamp else None
             state = 'event' if ttl is None else ('missing' if age is None else 'late'
-                    if not -5 <= age <= ttl else 'gap' if have != expected else 'ok')
-            feeds.append(dict(name=name, time=stamp, age=age, state=state, have=have, expected=expected))
+                    if not -5000 <= now-stamp <= ttl*1000 else 'gap' if have != expected else 'ok')
+            through, written = published.get(key, (None, None))
+            row = dict(name=name, time=stamp, age=age, state=state, have=have, expected=expected,
+                       archiveAt=written, archiveThrough=through+offset if through is not None else None,
+                       repair=repair)
+            feeds.append(row)
+            return row
 
-        for name, key, ttl in [('24h 行情', 'ticker', 20), ('标记价格', 'mark', 20), ('持仓量', 'openInterest', 20),
-                               ('盘口', 'depth', 20), ('最优报价', 'ticker/bookTicker', 20),
-                               ('合约成交', 'aggTrade', None), ('强平快照', 'liquidation', None),
-                               ('现货行情', 'spot:ticker', 30), ('现货盘口', 'spot:depth', 30),
-                               ('现货最优报价', 'spot:ticker/bookTicker', 30), ('现货成交', 'spot_aggTrade', None)]:
-            add(name, stamps.get(key), ttl)
+        def push(name, kind, ttl, fallback=None):
+            market = 'spot' if kind.startswith('spot_') else 'futures'
+            plain = kind.removeprefix('spot_')
+            key = 'ws:'+kind
+            channel = stream_quality.channel(kind)
+            restored = stamps.get('link:'+channel)
+            repair = 'trade' if plain == 'aggTrade' else 'close' if plain.startswith('kline_') else 'none'
+            row = add(name, stamps.get(key), ('websocket', market, plain), repair, ttl)
+            row.update(wsReceived=receipt.get(key), channel=channel, downSince=offline.get(channel),
+                       restoredAt=restored, irregular=ttl is None)
+            if row['downSince'] is not None:
+                row['state'] = 'down'
+            elif ttl and row['state'] == 'ok' and (receipt.get(key) or row['time']) < max(since, restored or 0):
+                row['state'] = 'waiting'
+            elif ttl and row['state'] == 'ok' and key in receipt and not -5000 <= now-receipt[key] <= ttl*1000:
+                row['state'] = 'late'
+            row['wsState'] = row['state']
+            if fallback:
+                rest = 'rest:'+fallback
+                stamp = stamps.get(rest)
+                row.update(restTime=stamp, restReceived=receipt.get(rest))
+                # A subsequent WS push supersedes an earlier REST observation;
+                # a disconnect alone cannot reactivate the old fallback.
+                seen = receipt.get(rest)
+                boundary = max(since, row['downSince'] or 0, restored or 0)
+                if (row['state'] != 'ok' and stamp and seen and stamp == stamps.get(fallback)
+                        and -5000 <= now-stamp <= ttl*1000 and -5000 <= now-seen <= ttl*1000
+                        and seen >= boundary and seen > receipt.get(key, 0)):
+                    row['state'] = 'fallback'
+
+        push('24h 行情', 'ticker', 20, 'ticker')
+        push('标记价格', 'markPrice', 20, 'mark')
+        add('持仓量', stamps.get('openInterest'), ('series', 'futures', 'openInterest'), 'none', 20)
+        push('盘口', 'depth20', 20, 'depth')
+        push('最优报价', 'bookTicker', 20, 'ticker/bookTicker')
+        push('合约成交', 'aggTrade', None)
+        push('强平快照', 'forceOrder', None)
+        push('现货行情', 'spot_ticker', 30)
+        push('现货盘口', 'spot_depth20', 30)
+        push('现货最优报价', 'spot_bookTicker', 30)
+        push('现货成交', 'spot_aggTrade', None)
         add('资金费结算', db.execute("SELECT max(observed) FROM series WHERE symbol=? AND name='fundingRate'",
-                                  (symbol,)).fetchone()[0])
+                                  (symbol,)).fetchone()[0], ('series', 'futures', 'fundingRate'), 'limited')
         for frame in (*WIDTH, 'spot_1m', 'spot_5m'):
             end = frame_start(frame, now-10000)
             width = WIDTH[frame.removeprefix('spot_')]
@@ -102,16 +167,18 @@ def quality(db, now):
                 WHERE symbol=? AND frame=? AND opened>=? AND opened<?''',
                 (symbol, frame, end-width*total, end)).fetchone()
             add(frame.replace('spot_', '现货 ')+' 收盘', recent+width if recent is not None else None,
-                width//1000+10, have, total)
+                ('candle', 'spot' if frame.startswith('spot_') else 'futures', frame), 'candle',
+                width//1000+10, have, total, width)
             if frame != 'spot_5m':
-                stream = 'ws:spot_kline_1m' if frame == 'spot_1m' else 'ws:kline_'+frame
-                add(frame.replace('spot_', '现货 ')+' 推送', stamps.get(stream), 20)
+                stream = 'spot_kline_1m' if frame == 'spot_1m' else 'kline_'+frame
+                push(frame.replace('spot_', '现货 ')+' 推送', stream, 20)
         for key, name in zip(DERIVATIVES, ('历史持仓', '主动买卖比', '全市场账户', '大户账户', '大户持仓')):
             offset = STEP if key == 'takerlongshortRatio' else 0
             end = (now-MINUTE)//STEP*STEP-offset
             recent, have = db.execute('''SELECT max(observed),count(*) FROM series
                 WHERE symbol=? AND name=? AND observed BETWEEN ? AND ?''', (symbol, key, end-11*STEP, end)).fetchone()
-            add(name, recent+offset if recent is not None else None, 360, have, 12)
+            add(name, recent+offset if recent is not None else None,
+                ('series', 'futures', key), 'limited', 360, have, 12, offset)
         sources.append(dict(symbol=symbol, feeds=feeds))
     return sources
 

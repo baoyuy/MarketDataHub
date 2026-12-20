@@ -75,7 +75,7 @@ window.AlertDesk = (() => {
     id('form').onsubmit = event => {
       event.preventDefault();
       change({action:'save', id:editing, symbol:id('symbol').value, kind:id('kind').value,
-        threshold:id('threshold').valueAsNumber, cooldown:id('cooldown').valueAsNumber,
+        threshold:id('threshold').valueAsNumber, cooldown:id('cooldown').disabled ? 30 : id('cooldown').valueAsNumber,
         enabled:id('enabled').checked, notify:id('notify').checked});
     };
   }
@@ -86,6 +86,8 @@ window.AlertDesk = (() => {
     const health = spec.kind === 'health';
     if (health) id('symbol').value = '*';
     id('symbol').disabled = health;
+    id('cooldown').disabled = id('cooldown').parentElement.hidden = health;
+    id('threshold').step = health ? '1' : 'any';
     id('threshold').min = spec.min;
     if (defaultValue) id('threshold').value = spec.default;
     id('label').textContent = `阈值 · ${spec.unit}`;
@@ -176,7 +178,7 @@ window.AlertDesk = (() => {
     const label = element('strong', spec.label);
     label.append(element('small', `${symbolText(rule.symbol)} · #${rule.id}`));
     const status = !active ? '已移除关注' : rule.enabled ? '已启用' : '已暂停';
-    return [label, `${amount(rule.threshold)} ${spec.unit}`, `${rule.cooldown} 分钟`,
+    return [label, `${amount(rule.threshold)} ${spec.unit}`, rule.kind === 'health' ? '状态变化' : `${rule.cooldown} 分钟`,
       rule.notify ? '站内 + 外部' : '站内', element('span', status, active && rule.enabled ? 'up' : 'muted'), actions];
   }
 

@@ -7,7 +7,10 @@ window.Monitor = (() => {
   };
   const columns = { symbol: '合约', last: '最新价', change: '24h 涨跌', m5: '5m 涨跌', h1: '1h 涨跌', volume: '24h 成交额 · USDT' };
   const filters = { all: '全部', problem: '需检查', window: '可测覆盖', event: '事件记录' };
-  const states = { ok: '正常', gap: '有缺口', late: '延迟', missing: '无记录', event: '按事件' };
+  const states = { ok: '正常', gap: '有缺口', late: '延迟', missing: '无记录', event: '按事件',
+    down: '连接中断', waiting: '等待新推送', fallback: 'REST 兜底' };
+  const repairs = { none: '原始快照不可补', close: '仅收盘可复核', trade: '按序号尝试补缺',
+    candle: '收盘可复核', limited: '限上游可查范围' };
   const pageSize = 40;
   let radarData, sources, rank = 'volume', sort = 'volume', direction = -1, page = 0, filter = 'all';
   let following = null;
@@ -248,10 +251,10 @@ window.Monitor = (() => {
       <article class="panel">
         <div class="panel-heading"><h2>数据源监测</h2><select id="quality-symbol" aria-label="监测合约"></select></div>
         <div id="quality-filters" class="mon-tabs" role="group" aria-label="数据源筛选"></div>
-        <div class="table-wrap"><table aria-label="数据源状态"><thead><tr><th>数据源</th><th>状态</th><th>距今</th><th>最近记录 · UTC+8</th><th>窗口内覆盖</th></tr></thead>
+        <div class="table-wrap"><table aria-label="数据源状态"><thead><tr><th>数据源</th><th>状态</th><th>最近事件 · UTC+8</th><th>REST 兜底</th><th>Parquet 落盘</th><th>窗口覆盖 / 修补范围</th></tr></thead>
         <tbody id="quality-rows"></tbody></table></div>
         <p id="quality-empty" class="placeholder" hidden></p>
-        <p class="note">距今按最近记录时间计算，不是网络延迟。覆盖只统计表中指定窗口，刚开始采集时也可能出现缺口。事件流不定期推送，不能据此推断完整率。</p>
+        <p class="note">时间均为 UTC+8。WS 按最近有效推送判断，距今不是网络延迟；成交和强平没有事件不代表断连。REST 兜底不补原始推送。落盘为升级后最近一次归档登记，下方为已写入的最大事件时刻，不保证此前无缺口。— 表示无证据或不适用。</p>
       </article>`;
     byId('quality-symbol').onchange = drawFeeds;
     for (const key of Object.keys(filters)) {
@@ -273,8 +276,8 @@ window.Monitor = (() => {
   function drawFeeds() {
     const feeds = sources.find((row) => row.symbol === byId('quality-symbol').value)?.feeds || [];
     const groups = {
-      all: feeds, problem: feeds.filter((feed) => ['late', 'missing', 'gap'].includes(feed.state)),
-      window: feeds.filter((feed) => feed.expected > 0), event: feeds.filter((feed) => feed.state === 'event')
+      all: feeds, problem: feeds.filter((feed) => !['ok', 'event'].includes(feed.state)),
+      window: feeds.filter((feed) => feed.expected > 0), event: feeds.filter((feed) => feed.irregular || feed.state === 'event')
     };
     for (const button of byId('quality-filters').children) {
       const key = button.dataset.quality;
@@ -287,6 +290,17 @@ window.Monitor = (() => {
       const tr = element('tr');
       const stateCell = element('td');
       stateCell.append(element('span', states[feed.state], `mon-state mon-${feed.state}`));
+      const fine = (text) => element('small', text, 'muted');
+      if (feed.downSince) stateCell.append(fine(`中断自 ${timeText(feed.downSince)}`));
+      else if (feed.state === 'fallback') stateCell.append(fine(`WS ${states[feed.wsState] || '未确认'}`));
+      else if (feed.restoredAt && feed.wsState === 'waiting') stateCell.append(fine(`重连 ${timeText(feed.restoredAt)}`));
+      const live = element('td', `${feed.channel ? 'WS ' : ''}${timeText(feed.time, true)}`);
+      live.append(fine([feed.time && `距今 ${age(feed.age)}`, feed.wsReceived && `接收 ${timeText(feed.wsReceived).slice(-8)}`]
+        .filter(Boolean).join(' · ')));
+      const rest = element('td', timeText(feed.restTime, true));
+      if (feed.restReceived) rest.append(fine(`接收 ${timeText(feed.restReceived)}`));
+      const disk = element('td', timeText(feed.archiveAt, true));
+      if (feed.archiveThrough) disk.append(fine(`事件至 ${timeText(feed.archiveThrough, true)}`));
       const count = element('td');
       if (feed.expected > 0) {
         const bar = element('progress');
@@ -295,8 +309,9 @@ window.Monitor = (() => {
         bar.setAttribute('aria-label', `${feed.name} 窗口覆盖`);
         count.append(bar, `${feed.have} / ${feed.expected}`);
         count.className = feed.have === feed.expected ? 'up' : 'neutral';
-      } else count.textContent = '—';
-      tr.append(element('td', feed.name), stateCell, element('td', age(feed.age)), element('td', timeText(feed.time, true)), count);
+      } else if (!feed.repair) count.textContent = '—';
+      if (repairs[feed.repair]) count.append(fine(repairs[feed.repair]));
+      tr.append(element('td', feed.name), stateCell, live, rest, disk, count);
       return tr;
     }));
   }
