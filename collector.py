@@ -13,6 +13,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 import archive
+import compaction
 from storage import (CORE, DAY, DERIVATIVES, MINUTE, ROOT, WIDTH, cache_indicators, database,
                      archive_status, get, missing_start, now_ms, public, put, queue_event, sample,
                      save_bars, watchlist)
@@ -328,8 +329,10 @@ def serve():
     db = database(initialize=True)
     stream_thread = threading.Thread(target=stream, daemon=True)
     archive_thread = threading.Thread(target=archive_stream, daemon=True)
+    compact_thread = threading.Thread(target=compaction.run, args=(STOP,), daemon=True)
     stream_thread.start()
     archive_thread.start()
+    compact_thread.start()
     next_run, active, failures, waiting = {}, {}, {}, set()
     previous = ()
     with ThreadPoolExecutor(max_workers=6) as workers:
@@ -339,6 +342,10 @@ def serve():
                 raise RuntimeError('websocket supervisor exited')
             if not archive_thread.is_alive():
                 raise RuntimeError('archive supervisor exited')
+            if not compact_thread.is_alive():
+                logging.error('restarting archive compaction worker')
+                compact_thread = threading.Thread(target=compaction.run, args=(STOP,), daemon=True)
+                compact_thread.start()
             symbols = watchlist(db, now)
             if set(symbols) != set(previous):
                 for task in ('exchangeInfo', 'fundingInfo'):
@@ -372,6 +379,8 @@ def serve():
                                                    waiting=[':'.join(key) for key in sorted(waiting) if key[0] in symbols],
                                                    queued=len(active), restBackoff=max(0, int(BACKOFF-time.monotonic()))))
             STOP.wait(1)
+    compact_thread.join(timeout=5)
+    archive_thread.join(timeout=5)
 
 
 if __name__ == '__main__':

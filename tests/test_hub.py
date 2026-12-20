@@ -127,7 +127,7 @@ class HubTests(unittest.TestCase):
             target = root/relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b'parquet-test')
-            return relative.as_posix(), target.stat().st_size, 'checksum'
+            return relative.as_posix(), target.stat().st_size, 'checksum', None
 
         with patch.object(archive, '_write_part', side_effect=write_part):
             self.assertEqual(archive.archive_once(self.db, self.root), 2)

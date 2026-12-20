@@ -10,6 +10,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import archive_metrics
+
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT/'skills/nofx-futures-analysis/scripts'))
@@ -47,6 +49,8 @@ def database(path=None, initialize=False):
         path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path if initialize else path.as_uri()+'?mode=rw', uri=not initialize, timeout=8)
     connection.execute('pragma busy_timeout=8000')
+    # An index transaction must survive a power loss before its source files can be removed.
+    connection.execute('pragma synchronous=FULL')
     if initialize:
         connection.execute('pragma journal_mode=WAL')
         connection.executescript('''
@@ -83,14 +87,22 @@ def database(path=None, initialize=False):
                 bytes INTEGER NOT NULL, checksum TEXT NOT NULL, created_ms INTEGER NOT NULL
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS archive_parts_day ON archive_parts(day,market,kind);
+            CREATE TABLE IF NOT EXISTS archive_write(
+                id INTEGER PRIMARY KEY CHECK(id=1), first_id INTEGER NOT NULL,
+                last_id INTEGER NOT NULL, rows INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS archive_merge(
+                id INTEGER PRIMARY KEY CHECK(id=1), sources TEXT NOT NULL, target TEXT);
+            CREATE TABLE IF NOT EXISTS archive_savings(
+                id INTEGER PRIMARY KEY CHECK(id=1), parts INTEGER NOT NULL, rows INTEGER NOT NULL,
+                bytes INTEGER NOT NULL, updated INTEGER NOT NULL);
         ''')
+        archive_metrics.initialize(connection)
         if connection.execute("SELECT value FROM settings WHERE key='watch_seeded'").fetchone() is None:
             stamp = now_ms()
             connection.executemany('INSERT OR IGNORE INTO watch_config VALUES(?,?,?)',
                                    ((symbol, stamp+index, stamp) for index, symbol in enumerate(DEFAULT_WATCH)))
             connection.execute("INSERT INTO settings VALUES('watch_seeded','1')")
             connection.commit()
-    connection.execute('pragma synchronous=NORMAL')
     return connection
 
 
@@ -146,8 +158,7 @@ def queue_event(db, source, market, symbol, kind, timestamp, received, payload, 
 def archive_status(db):
     pending, oldest, newest = db.execute(
         'SELECT count(*),min(event_time),max(event_time) FROM raw_events').fetchone()
-    parts, rows, size, newest_part = db.execute(
-        'SELECT count(*),coalesce(sum(rows),0),coalesce(sum(bytes),0),max(created_ms) FROM archive_parts').fetchone()
+    parts, rows, size, newest_part = archive_metrics.totals(db)
     return dict(pendingRows=pending, pendingOldestMs=oldest, pendingNewestMs=newest,
                 parts=parts, archivedRows=rows, sizeBytes=size, newestPartMs=newest_part)
 

@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import archive_metrics
 import releases
 from storage import (MAX_WATCH, WIDTH, add_watch, archive_status, configured_watchlist,
                      database, remove_watch, watchlist)
@@ -313,6 +314,9 @@ def overview(data=DEFAULT_DATA, now=None, include_coverage=False):
         if isinstance(archive_heartbeat, dict):
             archive.update(lastBatchRows=archive_heartbeat.get('lastBatchRows', 0),
                            error=archive_heartbeat.get('error'), ageSec=age_seconds(archive_time, now))
+        if include_coverage and db is not None:
+            archive['storage'] = archive_metrics.details(db, data, now)
+            _, archive['compaction'] = latest_row(db, '', 'compaction')
         configured = configured_watchlist(db) if db is not None else []
         return {
             'generatedAt': now,

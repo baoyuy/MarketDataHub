@@ -104,6 +104,79 @@ test('dashboard: empty start, historical quotes, chart controls, navigation and 
   assert.deepEqual(errors, []);
 });
 
+test('archive: disk warnings, merge counters, scoped profiles and usage views', { timeout: 20000 }, async (context) => {
+  const { page, url } = await dashboard(context);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  const unit = 1024 ** 3;
+  const storage = {
+    freeBytes: 2 * unit, totalBytes: 100 * unit, dailyBytes: unit / 2, remainingDays: 4, warning: '数据盘空间不足',
+    days: [{ day: '2026-12-20', rows: 40000, parts: 3, bytes: unit }],
+    symbols: [{ symbol: 'BTCUSDT', rows: 20000, bytes: unit / 2 }],
+    kinds: [{ market: 'spot', kind: 'bookTicker', rows: 40000, bytes: unit }],
+    profiledRows: 20000, keyedRows: 15000, duplicateRows: 3
+  };
+  const compaction = {
+    state: 'blocked', error: '原分片校验失败', mergedParts: 1498, verifiedRows: 67000,
+    savedBytes: 5 * 1024 ** 2, pendingCleanup: 12, lastMergeMs: Date.UTC(2026, 11, 20)
+  };
+  const archive = { archivedRows: 40000, sizeBytes: unit, parts: 3, pendingRows: 2, storage, compaction };
+  await page.route('**/api/overview?coverage=1', (route) => route.fulfill({ json: {
+    mode: 'live', generatedAt: Date.now(), symbols: [], services: { collector: { status: 'healthy' }, verifier: { status: 'healthy' } },
+    database: { available: true, sizeMiB: 94 }, archive
+  } }));
+  await page.goto(`${url}/#system`);
+  await page.getByText('数据盘空间不足').waitFor();
+  await page.getByText(/原分片校验失败/).waitFor();
+  const text = (id) => page.locator(`#${id}`).textContent();
+  assert.equal(await text('mode'), '服务需检查');
+  assert.equal(await text('merge-state'), '受阻');
+  assert.equal(await text('merge-parts'), '1,498');
+  assert.equal(await text('merge-rows'), '67,000');
+  assert.equal(await text('merge-cleanup'), '12');
+  assert.equal(await text('merge-saved'), '5.00 MiB');
+  assert.match(await text('merge-note'), /12-20 08:00:00 UTC\+8/);
+  assert.equal(await text('disk-free'), '2.00 GiB');
+  assert.equal(await text('disk-growth'), '512.00 MiB');
+  assert.equal(await text('disk-days'), '4 天');
+  assert.equal(await text('profile-rate'), '0.02%');
+  assert.match(await text('profile-note'), /3 \/ 15,000/);
+  assert.deepEqual(await page.locator('#usage-rows td').allTextContents(), ['2026-12-20', '40,000', '3', '1.00 GiB', '100.00%']);
+  await page.getByRole('button', { name: '币种', exact: true }).click();
+  assert.deepEqual(await page.locator('#usage-rows td').allTextContents(), ['BTCUSDT', '20,000', '512.00 MiB', '50.00%']);
+  assert.match(await text('usage-note'), /分摊/);
+  await page.getByRole('button', { name: '类型', exact: true }).click();
+  assert.match(await text('usage-rows'), /现货 · bookTicker/);
+  for (const width of [1024, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 830 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px storage overflow`);
+    assert.ok(await page.locator('#storage .panel-heading').first().evaluate((node) => node.scrollWidth <= node.clientWidth));
+  }
+  Object.assign(compaction, { state: 'working', error: null, pendingCleanup: 0 });
+  Object.assign(storage, { warning: null, keyedRows: 0, duplicateRows: 0, dailyBytes: null, remainingDays: null, kinds: [] });
+  await page.locator('#refresh').click();
+  await page.getByText('合并中').waitFor();
+  assert.equal(await text('mode'), '服务正常');
+  assert.equal(await text('profile-rate'), '—');
+  assert.equal(await text('disk-days'), '—');
+  assert.ok(await page.locator('#storage-alert').isHidden());
+  assert.ok(await page.locator('#usage-table').isHidden());
+  assert.equal(await page.locator('[data-usage="kinds"]').getAttribute('aria-pressed'), 'true');
+  await page.getByRole('button', { name: '日期', exact: true }).click();
+  assert.ok(await page.locator('#usage-table').isVisible());
+  // The old collector may serve a catalog without storage counters during upgrade.
+  delete archive.compaction;
+  delete archive.storage;
+  archive.parts = 1234;
+  await page.locator('#refresh').click();
+  await page.locator('#archive-parts').getByText('1,234').waitFor();
+  assert.ok(await page.locator('#compaction').isHidden());
+  assert.ok(await page.locator('#storage').isHidden());
+  assert.equal(await text('archive-size'), '1.00 GiB');
+  assert.deepEqual(errors, []);
+});
+
 test('versions: local and offline checks do not claim current or offer privileged actions', { timeout: 15000 }, async (context) => {
   const { page, url } = await dashboard(context);
   const data = await (await fetch(`${url}/api/version`)).json();

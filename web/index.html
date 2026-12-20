@@ -162,6 +162,7 @@
       </article>
     </section>
     <section id="system" hidden>
+      <div id="storage-alert" class="storage-alert" role="status" hidden></div>
       <div class="health" id="health"></div>
       <div class="system-grid">
         <article class="panel watch-admin">
@@ -182,6 +183,50 @@
             <div><dt>待写队列</dt><dd id="archive-pending">—</dd></div>
           </dl>
           <p class="note" id="archive-note">按 UTC 日期、市场和事件类型分区。</p>
+          <section id="compaction" hidden>
+            <div class="panel-heading"><h2><i data-icon="refresh"></i>自动合并</h2><span class="tag" id="merge-state"></span></div>
+            <dl class="archive-stats">
+              <div><dt>累计减少分片</dt><dd id="merge-parts">—</dd></div>
+              <div><dt>净节省空间</dt><dd id="merge-saved">—</dd></div>
+              <div><dt>累计校验行次</dt><dd id="merge-rows">—</dd></div>
+              <div><dt>待清理原文件</dt><dd id="merge-cleanup">—</dd></div>
+            </dl>
+            <p class="note" id="merge-note"></p>
+          </section>
+        </article>
+      </div>
+      <div class="system-grid" id="storage" hidden>
+        <article class="panel">
+          <div class="panel-heading">
+            <h2><i data-icon="levels"></i>归档占用</h2>
+            <div class="switch" role="group" aria-label="归档占用维度">
+              <button data-usage="days" aria-pressed="true">日期</button>
+              <button data-usage="symbols" aria-pressed="false">币种</button>
+              <button data-usage="kinds" aria-pressed="false">类型</button>
+            </div>
+          </div>
+          <div class="table-wrap" id="usage-table">
+            <table aria-label="归档占用">
+              <thead><tr><th id="usage-dimension"></th><th>事件数</th><th id="usage-parts">分片</th><th id="usage-size">大小</th><th>占归档比例</th></tr></thead>
+              <tbody id="usage-rows"></tbody>
+            </table>
+          </div>
+          <p class="note" id="usage-note"></p>
+        </article>
+        <article class="panel archive-card">
+          <div class="panel-heading"><h2><i data-icon="database"></i>存储空间</h2><span class="muted">数据盘</span></div>
+          <dl class="archive-stats">
+            <div><dt>可用空间</dt><dd id="disk-free">—</dd></div>
+            <div><dt>总容量</dt><dd id="disk-total">—</dd></div>
+            <div><dt>日增量估算</dt><dd id="disk-growth">—</dd></div>
+            <div><dt>预计可用</dt><dd id="disk-days">—</dd></div>
+          </dl>
+          <p class="note">按近 7 个 UTC 事件日的归档量估算，观察不足 1 小时暂不推算。其他文件也会占用磁盘。</p>
+          <dl class="archive-stats" id="profile">
+            <div><dt>已分析事件</dt><dd id="profile-rows">—</dd></div>
+            <div><dt>分片内重复率</dt><dd id="profile-rate">—</dd></div>
+          </dl>
+          <p class="note" id="profile-note"></p>
         </article>
       </div>
       <article class="panel">

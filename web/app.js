@@ -3,7 +3,7 @@
 const byId = (id) => document.getElementById(id);
 const chart = marketChart();
 const units = ['15m', '1h', '4h'];
-const state = { symbols: [], symbol: '', frame: '15m', side: 'both', view: 'market', detail: null };
+const state = { symbols: [], symbol: '', frame: '15m', side: 'both', view: 'market', detail: null, usage: 'days' };
 let activeRequest;
 
 function element(tag, text, className) {
@@ -37,7 +37,7 @@ function bytes(value) {
   if (valueOf(value) == null) return '—';
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   let size = Number(value), index = 0;
-  while (size >= 1024 && index < units.length - 1) { size /= 1024; index += 1; }
+  while (Math.abs(size) >= 1024 && index < units.length - 1) { size /= 1024; index += 1; }
   return `${size.toFixed(index ? 2 : 0)} ${units[index]}`;
 }
 
@@ -301,6 +301,80 @@ function renderForecasts() {
     : '该合约暂无已同步的正式预测。');
 }
 
+function share(value, total) {
+  if (!(total > 0) || valueOf(value) == null) return '—';
+  const rate = value * 100 / total;
+  return rate > 0 && rate < 0.01 ? '<0.01%' : `${rate.toFixed(2)}%`;
+}
+
+function renderUsage() {
+  const { usage, archive } = state;
+  if (!archive?.storage) return;
+  const { storage } = archive;
+  const days = usage === 'days', symbols = usage === 'symbols';
+  const entries = storage[usage] || [];
+  byId('usage-dimension').textContent = days ? '事件日 (UTC)' : symbols ? '币种' : '市场 · 事件类型';
+  byId('usage-parts').hidden = !days;
+  byId('usage-size').textContent = symbols ? '估算大小' : '大小';
+  byId('usage-rows').replaceChildren(...entries.map((item) => {
+    const row = element('tr');
+    const market = { spot: '现货', futures: '合约' }[item.market] || item.market;
+    const label = days ? item.day : symbols ? item.symbol : `${market} · ${item.kind}`;
+    row.append(element('td', label || '未标注'), element('td', price(item.rows, 0)));
+    if (days) row.append(element('td', price(item.parts, 0)));
+    const ratio = element('td');
+    if (archive.sizeBytes > 0) {
+      const bar = element('progress');
+      bar.max = archive.sizeBytes;
+      bar.value = item.bytes;
+      bar.setAttribute('aria-hidden', 'true');
+      ratio.append(bar);
+    }
+    ratio.append(element('span', share(item.bytes, archive.sizeBytes)));
+    row.append(element('td', bytes(item.bytes)), ratio);
+    return row;
+  }));
+  byId('usage-table').hidden = !entries.length;
+  byId('usage-note').textContent = !entries.length ? '暂时没有可用的统计数据。'
+    : days ? '最近 7 个有数据的 UTC 事件日，显示当前归档占用。'
+    : symbols ? '仅统计已分析的分片，按各币种在分片内的行数分摊大小。比例以全部归档为基数。'
+    : '按市场和事件类型汇总全部归档。';
+}
+
+function renderStorage(archive) {
+  const { storage, compaction } = archive;
+  const warnings = [storage?.warning, compaction?.error && `自动合并：${compaction.error}`].filter(Boolean);
+  byId('storage-alert').hidden = !warnings.length;
+  byId('storage-alert').replaceChildren(...warnings.map((text) => element('p', text)));
+  byId('compaction').hidden = !compaction;
+  if (compaction) {
+    const label = byId('merge-state');
+    label.textContent = { idle: '待命', working: '合并中', blocked: '受阻', disabled: '已停用' }[compaction.state] || '未知';
+    label.className = `tag ${compaction.state === 'blocked' ? 'neutral' : compaction.state === 'working' ? 'up' : ''}`;
+    byId('merge-parts').textContent = price(compaction.mergedParts, 0);
+    byId('merge-rows').textContent = price(compaction.verifiedRows, 0);
+    byId('merge-saved').textContent = bytes(compaction.savedBytes);
+    byId('merge-cleanup').textContent = price(compaction.pendingCleanup, 0);
+    byId('merge-note').textContent = compaction.lastMergeMs
+      ? `最近合并 ${timeText(compaction.lastMergeMs, true)} UTC+8 · 同一行可能多次校验`
+      : '暂无合并记录。校验通过并切换索引后才清理原文件。';
+  }
+  state.archive = archive;
+  byId('storage').hidden = !storage;
+  if (!storage) return;
+  byId('disk-free').textContent = bytes(storage.freeBytes);
+  byId('disk-total').textContent = bytes(storage.totalBytes);
+  byId('disk-growth').textContent = bytes(storage.dailyBytes);
+  byId('disk-days').textContent = storage.remainingDays == null ? '—'
+    : storage.remainingDays === 0 && storage.freeBytes > 0 ? '<0.1 天' : `${storage.remainingDays} 天`;
+  byId('profile-rows').textContent = price(storage.profiledRows, 0);
+  byId('profile-rate').textContent = share(storage.duplicateRows, storage.keyedRows);
+  byId('profile-note').textContent = storage.keyedRows > 0
+    ? `分片内重复键 ${price(storage.duplicateRows, 0)} / ${price(storage.keyedRows, 0)} 条。仅统计带事件键的记录，不删除事件。`
+    : '暂无带事件键的已分析数据。重复率仅统计同一分片内的重复键，不删除事件。';
+  renderUsage();
+}
+
 function renderSystem(data) {
   const health = byId('health');
   health.replaceChildren();
@@ -334,6 +408,7 @@ function renderSystem(data) {
       ? `最近归档 ${timeText(archive.newestPartMs, true)} UTC+8 · 按 UTC 日期、市场和事件类型分区`
       : '等待首批原始事件 · 按 UTC 日期、市场和事件类型分区';
   byId('archive-note').className = `note ${archive.error ? 'down' : ''}`;
+  renderStorage(archive);
   renderWatchConfig(data.watchlist || { symbols: [], limit: 32 });
   byId('coverage').replaceChildren(...data.symbols.map((item) => {
     const row = element('tr');
@@ -418,13 +493,15 @@ async function refresh() {
     if (controller.signal.aborted) return;
     state.symbols = overview.symbols;
     state.services = overview.services;
-    const issues = Object.values(state.services).some((service) => service.status !== 'healthy');
+    const archive = overview.archive;
+    const issues = Object.values(state.services).some((service) => service.status !== 'healthy')
+      || Boolean(archive?.error || archive?.storage?.warning || archive?.compaction?.error || archive?.compaction?.state === 'blocked');
     document.querySelector('nav a[href="#system"]').classList.toggle('issue', issues && overview.mode !== 'offline');
     const current = state.symbols.find((item) => item.symbol === state.symbol) || state.symbols[0];
     if (state.symbol !== (current?.symbol || '')) setSymbol(current?.symbol || '');
     updateVisibility();
     if (!current || state.view === 'system') {
-      const healthy = Object.values(state.services).every((service) => service.status === 'healthy');
+      const healthy = !issues && overview.mode !== 'offline';
       byId('mode').textContent = overview.mode === 'offline' ? '离线浏览' : healthy ? '服务正常' : '服务需检查';
       byId('status').className = `badge ${healthy ? 'up' : ''}`;
       byId('updated').textContent = timeText(overview.generatedAt).slice(-8);
@@ -521,6 +598,7 @@ function wireSwitch(key, callback) {
 }
 
 wireSwitch('side', renderBook);
+wireSwitch('usage', renderUsage);
 wireSwitch('frame', () => { chart.showNote('正在读取 K 线…'); refresh(); });
 byId('refresh').addEventListener('click', refresh);
 byId('choose').addEventListener('click', openPicker);

@@ -237,7 +237,19 @@ body:has(.expanded), body:has(dialog[open]) { overflow: hidden }
 .watch-config-row:last-child { border-bottom: 0 }
 .archive-stats { display: grid; grid-template-columns: repeat(2, 1fr); padding: 0 var(--pad) 18px; gap: 18px }
 .archive-stats dd { font-size: 19px }
-.archive-card .note { border-top: 1px solid var(--rule) }
+.archive-card .note, #profile, #compaction { border-top: 1px solid var(--rule) }
+.archive-card .note { overflow-wrap: anywhere }
+.archive-card .note.down { color: var(--down) }
+#profile { padding-top: 16px }
+.storage-alert { overflow-wrap: anywhere; margin-bottom: var(--gap); padding: 12px var(--pad); border-radius: 10px; color: var(--amber); background: color-mix(in srgb, var(--amber) 9%, transparent) }
+#usage-table { max-height: 328px; scrollbar-width: thin }
+#usage-table :is(th, td) { padding: 10px clamp(10px, 1.2vw, var(--pad)) }
+#usage-table th { position: sticky; top: 0 }
+#usage-table td span { display: inline-block; min-width: 8ch }
+#usage-table progress { width: min(5vw, 100px); height: 6px; border: 0; border-radius: 5px; overflow: hidden; margin-right: 8px; vertical-align: middle; background: var(--line); accent-color: var(--accent) }
+#usage-table progress::-webkit-progress-bar { background: var(--line) }
+#usage-table progress::-webkit-progress-value { background: var(--accent) }
+#usage-table progress::-moz-progress-bar { background: var(--accent) }
 .table-wrap { overflow-x: auto }
 table { width: 100%; text-align: right; border-spacing: 0; white-space: nowrap; font-size: 13px }
 th, td { padding: 15px var(--pad); border-block-start: 1px solid var(--rule); font-weight: 500 }
@@ -386,6 +398,9 @@ footer a:hover { text-decoration: underline }
   .watch-form { grid-template-columns: 1fr }
   .watch-config-row { grid-template-columns: 1fr auto }
   .watch-config-row .muted { grid-column: 1/-1; grid-row: 2 }
+  .archive-stats dd { font-size: 16px }
+  #usage-table progress { display: none }
+  #usage-table :is(th, td) { padding-inline: 8px }
 }
 @media (max-width: 374px) {
   .container { width: calc(100% - 14px) }

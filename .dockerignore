@@ -7,6 +7,8 @@
 !package-lock.json
 !bridge.py
 !archive.py
+!archive_metrics.py
+!compaction.py
 !collector.py
 !container_health.py
 !health.py
