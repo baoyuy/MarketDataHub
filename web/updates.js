@@ -14,9 +14,22 @@
   notice.hidden = true;
   install.before(notice);
   install.setAttribute('aria-describedby', notice.id);
+  const notes = element('details'), retry = element('p'), preflight = element('dl'), stages = element('ol');
+  for (const [name, node] of Object.entries({ notes, retry, preflight, stages })) {
+    node.id = `version-${name}`;
+    node.hidden = true;
+  }
+  preflight.setAttribute('aria-label', '更新前检查');
+  preflight.setAttribute('aria-live', 'polite');
+  stages.setAttribute('aria-label', '最近确认的操作进度');
+  get('status').after(retry);
+  get('result').after(stages);
+  notice.before(notes, preflight);
   const releases = get('release').href;
+  const repository = 'https://github.com/baoyuy/MarketDataHub/';
   const secure = location.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   let selection, redirecting = false, checkingSession = false;
+  let snapshot, snapshotUntil = 0, generation = 0;
 
   async function api(path, body) {
     const response = await fetch(path, {
@@ -83,17 +96,80 @@
     toggle.setAttribute('aria-label', toggle.title);
   }
 
-  function render({ current, latest, status, warning, enabled, history = [], operation, admin, oneClick }) {
+  function timestamp(ms) {
+    return Number.isSafeInteger(ms) && ms > 0 && ms < 8640000000000000 - 28800000 ? timeText(ms, true) : null;
+  }
+
+  function checks({ services, archive, integrity, generatedAt }) {
+    const names = { healthy: '正常', degraded: '降级', stale: '过期', unavailable: '未知' };
+    const collector = services?.collector?.status, verifier = services?.verifier?.status;
+    const lag = archive?.error || archive?.ageSec > 30 ? '异常' : Number.isFinite(archive?.ageSec) ? '' : '未知';
+    const health = `采集${names[collector] || '未知'} · 验证${names[verifier] || '未知'}${lag ? ` · 归档${lag}` : ''}`;
+    const storage = archive?.storage, backup = integrity?.backup;
+    const free = Number.isFinite(storage?.freeBytes) ? bytes(storage.freeBytes) : '未知';
+    const last = timestamp(backup?.lastSuccess);
+    const stale = last && (generatedAt || Date.now()) - backup.lastSuccess > 48 * 3600000;
+    const state = { disabled: backup?.manual ? '手动已校验' : '未启用定时', working: '进行中', error: '定时失败' }[backup?.state];
+    const active = backup?.activeJob ? `${backup.activeJob}待完成` : backup?.state === 'working' ? '定时备份进行中' : '';
+    const saved = [active ? `${active}，请完成后再更新` : state, stale && '超过 48 小时', last && `${last.slice(5, 16)} UTC+8`].filter(Boolean);
+    return [
+      ['服务状态', health, lag || collector !== 'healthy' || verifier !== 'healthy'],
+      ['数据盘可用', `${free}${storage?.warning ? ' · 预警' : ''}`, !storage || storage.warning || !storage.freeBytes],
+      ['行情备份', saved.join(' · ') || '暂无记录', active || !last || stale || !(backup?.state === 'verified' || (backup?.manual && backup.state === 'disabled'))]
+    ];
+  }
+
+  // Optional, shared across rapid panel opens. Neither latency nor missing fields block the host checks.
+  async function inspect(id) {
+    if (panel.hidden) return;
+    preflight.hidden = false;
+    preflight.replaceChildren(element('dt', '更新前检查'), element('dd', '正在读取…'));
+    if (!snapshot || snapshotUntil <= Date.now()) {
+      snapshotUntil = Date.now() + 30000;
+      snapshot = api('/api/overview?coverage=1').then((response) => response.json()).then(checks)
+        .catch(() => [['更新前检查', '暂不可用，请手动核对', true]]);
+    }
+    const rows = await snapshot;
+    if (id !== generation) return;
+    preflight.replaceChildren(...rows.flatMap(([key, value, issue]) => [
+      element('dt', key), element('dd', value, issue ? 'neutral' : '')
+    ]));
+  }
+
+  function resetDetails() {
+    generation++;
+    notes.open = false;
+    notes.hidden = retry.hidden = preflight.hidden = stages.hidden = true;
+  }
+
+  function render({ current, latest, status, warning, enabled, history = [], operation, admin, oneClick,
+                    retryAt, releaseWarning }) {
+    resetDetails();
     showCurrent(current);
     const available = !warning && status === 'available' && latest?.revision && current.revision !== latest.revision;
     const managed = admin === true && oneClick === true && enabled && current.revision && secure;
+    const release = latest?.release;
+    const tagged = available && /^v\d+\.\d+\.\d+$/.test(release?.version)
+      && release.url === `${repository}releases/tag/${release.version}`;
     toggle.querySelector('.dot').hidden = !available;
     get('ok').hidden = status !== 'current' || Boolean(warning);
-    get('status').textContent = warning || (available ? `发现新版本 ${latest.version}`
+    get('status').textContent = warning || (available ? `发现新版本 ${tagged ? release.version : latest.version}`
       : status === 'current' ? '已是最新版本'
       : status === 'local' && latest ? `已发布 ${latest.version}` : '暂时无法确认最新版本');
-    get('release').href = latest?.url?.startsWith('https://github.com/baoyuy/MarketDataHub/') ? latest.url : releases;
+    get('release').href = tagged ? release.url : latest?.url?.startsWith(repository) ? latest.url : releases;
+    if (tagged) {
+      const summary = element('summary', `更新说明 · sha-${latest.revision.slice(0, 7)}`);
+      summary.append(icon('chevron'));
+      notes.replaceChildren(summary, element('p', release.notes || '此版本暂无更新说明。'));
+      notes.hidden = false;
+    }
+    const nextCheck = timestamp(retryAt);
+    if (nextCheck) {
+      retry.textContent = `${releaseWarning || ''}可再次检查：${nextCheck} UTC+8`;
+      retry.hidden = false;
+    }
     install.hidden = notice.hidden = !managed || !available;
+    if (managed && available) inspect(generation);
     install.onclick = managed && available ? (event) => {
       if (event.detail <= 1) submit('update', latest.revision);
     } : null;
@@ -119,14 +195,29 @@
     else result(operation?.message, operation?.state === 'success' ? 'up' : operation?.state === 'failed' ? 'down' : 'neutral');
   }
 
+  // The original host reports text, not percentages. Unknown messages stand on their own.
+  function progress(message) {
+    result(message);
+    const recovering = /恢复原镜像/.test(message);
+    const step = recovering ? 2 : [/核对镜像/, /获取并校验镜像|拉取镜像/, /重建三个服务|切换镜像/]
+      .findIndex((pattern) => pattern.test(message));
+    stages.hidden = step < 0;
+    stages.replaceChildren(...['配置核对', '镜像校验', recovering ? '自动恢复' : '服务切换'].map((label, index) => {
+      const node = element('li', label, index < step ? 'done' : '');
+      if (index === step) node.setAttribute('aria-current', 'step');
+      return node;
+    }));
+  }
+
   // The web container itself may disappear while Compose switches the three services.
   async function follow(operation) {
+    resetDetails();
     options.hidden = true;
     install.hidden = notice.hidden = get('history').hidden = get('manual').hidden = true;
     toggle.querySelector('.dot').hidden = false;
     get('ok').hidden = true;
     get('status').textContent = '正在切换版本…';
-    result(operation.message);
+    progress(operation.message);
     const deadline = Date.now() + 20 * 60 * 1000;
     while (Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -137,7 +228,7 @@
           continue;
         }
         if (data.operation.id !== operation.id) return location.reload();
-        if (data.operation.state === 'running') result(data.operation.message);
+        if (data.operation.state === 'running') progress(data.operation.message);
         else if (data.operation.state === 'success') return location.reload();
         else return render(await read('?check=1'));
       } catch {
@@ -145,12 +236,14 @@
         result('正在等待服务恢复连接，请勿重复提交。');
       }
     }
+    stages.hidden = true;
     get('status').textContent = '未能确认更新结果';
     result('请检查部署机上的容器状态，再刷新版本。');
   }
 
   async function load(mode = '') {
     if (check.disabled || selection) return;
+    resetDetails();
     check.disabled = true;
     get('ok').hidden = true;
     get('status').textContent = '正在检查更新…';
@@ -194,6 +287,8 @@
 
   async function submit(action, revision) {
     if (!revision || !secure || check.disabled || panel.hidden) return;
+    resetDetails();
+    snapshotUntil = 0;
     check.disabled = true;
     cancel();
     result('正在提交请求…');
@@ -222,7 +317,7 @@
   function close() {
     panel.hidden = true;
     toggle.setAttribute('aria-expanded', 'false');
-    get('manual').open = get('history').open = false;
+    notes.open = get('manual').open = get('history').open = false;
     cancel();
   }
 

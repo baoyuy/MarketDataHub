@@ -22,6 +22,7 @@ ARG APP_GID=10001
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     MDH_DATA_DIR=/app/data \
+    SQLITE_TMPDIR=/app/data \
     MDH_ADMIN_DIR=/app/.mdh-admin/account \
     MDH_STATIC_DIR=/app/web \
     MDH_WEB_HOST=0.0.0.0 \
@@ -40,7 +41,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir --requirement requirements.txt
 COPY admin.py atomic_file.py archive.py archive_metrics.py bridge.py collector.py compaction.py container_health.py health.py releases.py storage.py verifier.py web.py ./
 COPY history.py insights.py research.py ./
-COPY backup.py ingress.py operations.py series_quality.py stream_quality.py ./
+COPY backup.py ingress.py maintenance.py operations.py series_quality.py stream_quality.py ./
 COPY quality.py official.py trade_repair.py ./
 COPY alerts.py notifier.py workstation.py ./
 COPY lab.py performance.py replay.py ./

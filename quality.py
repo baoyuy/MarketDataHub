@@ -27,6 +27,7 @@ def initialize(db):
             different INTEGER DEFAULT 0, error TEXT DEFAULT '', checksum TEXT);
         CREATE UNIQUE INDEX IF NOT EXISTS official_active ON official_jobs(day,market,symbol)
             WHERE state IN ('pending','running');
+        CREATE INDEX IF NOT EXISTS official_recent ON official_jobs(updated DESC,id DESC);
     ''')
 
 
@@ -199,6 +200,9 @@ def run(stop, request, recent=False):
                     schedule(db, now_ms())
                     check_one(db, storage.DATA, stop)
                 trade_repair.repair_one(db, storage.DATA, now_ms(), request, stop, recent=recent)
+                if recent:
+                    with db:
+                        storage.put(db, '', 'recent_repair', now_ms(), {})
             except Exception:
                 db.rollback()
                 logging.exception('quality worker failed')

@@ -67,7 +67,7 @@ function side(value) {
 }
 
 function timeText(ms, full = false) {
-  if (!ms) return '—';
+  if (!Number.isSafeInteger(ms) || ms <= 0 || ms > 8640000000000000-28800000) return '—';
   const stamp = new Date(ms + 28800000).toISOString();
   return stamp.slice(full ? 0 : 5, 19).replace('T', ' ');
 }
@@ -709,7 +709,11 @@ async function refresh(enter = false) {
       byId('data-note').textContent = '币安 USDT 永续 · 北京时间 UTC+8 · 每 15 秒刷新';
       byId('empty-title').textContent = '等待首批行情';
       byId('empty-note').textContent = '采集器写入行情或挂载本地快照后，页面会自动更新。';
-      if (state.view === 'system') renderSystem(overview);
+      if (state.view === 'system') {
+        renderSystem(overview);
+        const maintenance = await request('/api/maintenance', controller.signal);
+        if (controller === activeRequest) Maintenance.render(maintenance);
+      }
       if (state.view === 'quality') {
         const quality = await request('/api/quality', controller.signal);
         if (controller === activeRequest) QualityDesk.render(quality);

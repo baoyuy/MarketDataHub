@@ -65,6 +65,19 @@ class TradeRepairTests(unittest.TestCase):
         self.check()
         self.assertEqual(self.events(), [])
 
+    def test_reupgrade_does_not_repair_prints_already_recorded_during_rollback(self):
+        self.seen(100)
+        with self.db:
+            for uid in range(101,111):
+                storage.put(self.db,SYM,'aggTrade',T+uid,dict(id=uid))
+                storage.queue_event(self.db,'websocket','futures',SYM,'aggTrade',T+uid,T+uid,row(uid,T+uid),uid)
+        repair.initialize(self.db)
+        self.seen(111,t=T+111)
+        self.assertFalse(self.state()['trades'])
+        repair.initialize(self.db)  # the live cursor is now ahead of the latest quote
+        self.seen(112,t=T+112)
+        self.assertFalse(self.state()['trades'])
+
     def test_daily_backlog_does_not_block_recent_repair(self):
         self.seen(3, 5, market='spot', t=T-3*DAY)
         self.seen(1, 3)

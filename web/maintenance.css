@@ -1,0 +1,65 @@
+#maintenance { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--gap); margin-bottom:var(--gap) }
+#maintenance:empty { display:none }
+#maintenance .ops-wide { grid-column:1/-1 }
+#maintenance .panel-heading { flex-wrap:wrap; gap:8px 12px; padding-block:12px }
+#maintenance .ops-stats { display:grid; grid-auto-columns:minmax(0,1fr); grid-auto-flow:column; gap:12px;
+  padding:14px var(--pad); border-block:1px solid var(--rule); background:linear-gradient(110deg,color-mix(in srgb,var(--accent) 6%,var(--panel)),var(--panel) 65%) }
+#maintenance dt { white-space:normal; overflow-wrap:anywhere }
+#maintenance dd { font-size:clamp(15px,1.25vw,21px); letter-spacing:-.02em; line-height:1.3; margin-top:4px }
+#maintenance .ops-badge { display:inline-flex; align-items:center; font-size:12px; gap:6px; font-weight:550 }
+#maintenance .ops-badge::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor }
+#ops-services > div, #ops-tiers > div { display:grid; gap:4px 10px; align-items:center; padding:12px var(--pad); overflow-wrap:anywhere }
+#ops-services > div + div, #ops-tiers > div + div { border-top:1px solid var(--rule) }
+#ops-services > div { grid-template-columns:auto 1fr auto }
+#ops-services p { grid-column:1/-1 }
+#ops-services time, #ops-tiers .muted { font-size:12px }
+#ops-tiers > div { grid-template-columns:auto 1fr auto; --tier:var(--amber) }
+#ops-tiers > div:nth-child(2) { --tier:var(--accent) }
+#ops-tiers > div:nth-child(3) { --tier:var(--blue) }
+#ops-tiers b { text-align:right; font-weight:600 }
+#ops-tiers progress { grid-column:1/-1; width:100%; height:5px; margin-block:4px; border:0; border-radius:4px;
+  overflow:hidden; background:var(--line); accent-color:var(--tier) }
+#ops-tiers progress::-webkit-progress-bar { background:var(--line) }
+#ops-tiers progress::-webkit-progress-value { background:var(--tier) }
+#ops-tiers progress::-moz-progress-bar { background:var(--tier) }
+#ops-tiers progress + span { grid-column:1/3 }
+#ops-tiers span:last-child { text-align:right }
+#ops-tiers + .note { border-top:1px solid var(--rule) }
+#ops-backup-note { padding-top:0; overflow-wrap:anywhere }
+#maintenance .ops-controls { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--gap); padding:0 var(--pad) 16px }
+#maintenance .ops-controls > div { display:grid; grid-template-columns:minmax(0,1fr); gap:9px }
+#maintenance label { font-size:13px; font-weight:550; color:var(--secondary) }
+#maintenance .ops-actions { display:flex; gap:8px; min-width:0 }
+#maintenance :is(select,button) { min-height:37px; font:inherit; font-size:13px; border-radius:7px; padding-inline:12px }
+#maintenance select { appearance:auto; border:1px solid var(--line); color:var(--text); background:var(--bg); min-width:0; flex:1; text-overflow:ellipsis }
+#maintenance button { background:var(--tint); color:var(--accent); flex:1; font-weight:550 }
+#maintenance button:enabled:hover { background:color-mix(in srgb,var(--accent) 20%,var(--panel)) }
+#maintenance :disabled { opacity:.55; cursor:not-allowed }
+#ops-message { padding:10px var(--pad); background:var(--elevated); font-size:13px; overflow-wrap:anywhere }
+#maintenance .table-wrap { max-height:340px; scrollbar-width:thin }
+#maintenance .placeholder { min-height:70px; border-top:1px solid var(--rule) }
+#maintenance th { position:sticky; top:0; background:var(--elevated) }
+#maintenance :is(th,td) { padding:11px var(--pad); text-align:left }
+#maintenance :is(th,td):last-child { width:100%; white-space:normal; overflow-wrap:anywhere }
+#maintenance td:first-child { color:var(--muted); font-size:12px }
+@media(max-width:1000px) {
+  #maintenance { grid-template-columns:minmax(0,1fr) }
+}
+@media(max-width:760px) {
+  #maintenance .ops-controls { grid-template-columns:minmax(0,1fr) }
+  #maintenance :is(table,tbody) { display:block; white-space:normal }
+  #maintenance thead { display:none }
+  #maintenance tr { display:grid; grid-template-columns:1fr auto; gap:6px 9px; align-items:center;
+    padding:12px var(--pad); border-top:1px solid var(--rule) }
+  #maintenance td { min-width:0; padding:0; border:0; overflow-wrap:anywhere }
+  #maintenance td:first-child { grid-column:1/-1 }
+  #maintenance td:last-child { grid-column:1/-1; color:var(--secondary) }
+}
+@media(max-width:540px) {
+  #maintenance .ops-stats:not(#ops-files) { grid-template-columns:repeat(2,minmax(0,1fr)); grid-auto-flow:row }
+  #maintenance .ops-actions { width:100% }
+  #maintenance :is(select,button) { padding-inline:7px; min-height:40px }
+  #ops-services > div { grid-template-columns:1fr auto }
+  #ops-services time { grid-column:1/-1 }
+  #ops-files dd { font-size:13px }
+}

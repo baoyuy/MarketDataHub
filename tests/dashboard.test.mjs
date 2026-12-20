@@ -692,6 +692,31 @@ test('versions: expired admin sessions return to login on focus, check, update o
   }
 });
 
+test('versions: verified release, preflight, plain-text notes and retry time on mobile', { timeout: 15000 }, async context => {
+  const { page,url } = await dashboard(context);
+  const release = {version:'v1.5.0', url:'https://github.com/baoyuy/MarketDataHub/releases/tag/v1.5.0', notes:'修补成交 <em>说明</em>'};
+  const data = {current:{version:'v1.3.0',revision:'a'.repeat(40)},enabled:true,admin:true,oneClick:true,
+    latest:{version:'sha-bbbbbbb',revision:'b'.repeat(40),release},status:'available',retryAt:Date.now()+60000};
+  const now = Date.now();
+  await page.route('**/api/version*', route => route.fulfill({json:data}));
+  await page.route('**/api/overview?coverage=1', route => route.fulfill({json:{generatedAt:now,
+    services:{collector:{status:'healthy'},verifier:{status:'healthy'}},archive:{storage:{freeBytes:8*1024**3}},
+    integrity:{backup:{state:'disabled',manual:true,activeJob:'增量备份',lastSuccess:now-3*86400000}}}}));
+  await page.setViewportSize({width:320,height:640});
+  await page.goto(url);
+  await page.locator('#version-toggle .dot').waitFor();
+  await page.locator('#version-toggle').click();
+  await page.getByText('发现新版本 v1.5.0').waitFor();
+  assert.equal(await page.locator('#version-release').getAttribute('href'),release.url);
+  await page.locator('#version-notes summary').click();
+  assert.equal(await page.locator('#version-notes p').innerText(),release.notes);
+  assert.equal(await page.locator('#version-notes em').count(),0);
+  await page.locator('#version-preflight').getByText('服务状态').waitFor();
+  assert.match(await page.locator('#version-preflight').innerText(),/数据盘可用[\s\S]*增量备份待完成[\s\S]*超过 48 小时/);
+  assert.match(await page.locator('#version-retry').innerText(),/可再次检查：.*UTC\+8/);
+  assert.ok(await page.locator('#version-panel').evaluate(el => el.scrollWidth <= el.clientWidth+1));
+});
+
 test('versions: one-click update, safe retry, reconnect and confirm rollback without a password', { timeout: 25000 }, async (context) => {
   const { page, url } = await dashboard(context);
   const old = { version: 'v1.0.0', revision: 'a'.repeat(40) };
@@ -740,6 +765,7 @@ test('versions: one-click update, safe retry, reconnect and confirm rollback wit
   // Two synchronous events must not dispatch two requests, including while polling.
   await install.evaluate((button) => { button.click(); button.click(); });
   await page.getByText('正在切换镜像').waitFor();
+  assert.equal(await page.locator('#version-stages [aria-current=step]').innerText(), '服务切换');
   assert.equal(posts.length, 2);
   assert.ok(await page.locator('#version-check').isDisabled());
   await badge.click();
@@ -831,6 +857,51 @@ async function fitDesk(page, selector) {
     assert.deepEqual(overflows, [], `${selector} overflow at ${width}`);
   }
 }
+
+test('maintenance: authenticated jobs, persisted plan, log filtering and responsive layout', {timeout:25000}, async context => {
+  const {page,url,directory} = await dashboard(context);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const guest = await request.newContext({baseURL:url,extraHTTPHeaders:{Origin:url}});
+  context.after(() => guest.dispose());
+  assert.equal((await guest.get('/api/maintenance')).status(),401);
+  assert.equal((await guest.post('/api/maintenance',{data:{action:'full'}})).status(),401);
+  await page.goto(`${url}/#system`);
+  await page.locator('#ops-full').waitFor();
+  assert.ok(await page.locator('#ops-full').isDisabled());
+  assert.match(await page.locator('#ops-backup-note').innerText(),/受管一键更新/);
+  await execFileAsync('python3',['-B','-c',`
+from pathlib import Path
+import storage,maintenance,sys
+root=Path(sys.argv[1]).resolve()
+db=storage.database(root/'market.sqlite3', initialize=True)
+disk=root.parent/'backup'
+disk.mkdir()
+now=storage.now_ms()
+maintenance.inventory(db,root,disk,now)
+with db:
+    maintenance.log(db,'采集调度','error',now,'临时异常')
+    maintenance.log(db,'采集调度','info',now,'已恢复')
+db.close()
+`,directory]);
+  await page.reload();
+  await page.locator('#ops-log-level').selectOption('error');
+  assert.match(await page.locator('#ops-logs').innerText(),/临时异常/);
+  assert.doesNotMatch(await page.locator('#ops-logs').innerText(),/已恢复/);
+  assert.match(await page.locator('#ops-tiers').innerText(),/ZSTD 12/);
+  await page.locator('#ops-mode').selectOption('incremental');
+  await page.locator('#ops-schedule').click();
+  await page.getByText(/定时计划已保存/).waitFor();
+  await page.reload();
+  await page.locator('#ops-full').waitFor();
+  assert.equal(await page.locator('#ops-mode').inputValue(),'incremental');
+  assert.equal(await page.locator('#ops-log-level').inputValue(),'error');
+  await page.locator('#ops-full').click();
+  await page.locator('#ops-jobs').getByText('排队中').waitFor();
+  assert.ok(await page.locator('#ops-incremental').isDisabled());
+  await fitDesk(page,'#maintenance');
+  assert.deepEqual(errors,[]);
+});
 
 test('quality center: actual audit, manual queue, dates, mobile and guest restrictions', {timeout:25000}, async context => {
   const {page,url,directory} = await dashboard(context);

@@ -25,6 +25,7 @@ import insights
 import lab
 import operations
 import quality
+import maintenance
 import replay
 import research
 import releases
@@ -44,7 +45,7 @@ STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates
           'terminal.css', 'research.js', 'technicals.css', 'technicals.js', 'history.css',
           'history.js', 'monitor.js', 'monitor.css', 'integrity.js', 'workstation.js', 'workstation.css',
           'alerts.js', 'alerts.css', 'replay.js', 'replay.css', 'lab.js', 'lab.css', 'performance.css',
-          'quality.js', 'quality.css'}
+          'quality.js', 'quality.css', 'maintenance.js', 'maintenance.css', 'updates.css'}
 LOGIN_FILES = {'/login': 'login.html', '/login.css': 'login.css', '/login.js': 'login.js'}
 HOST = re.compile(r'([a-z0-9.-]{1,253}|\[::1\])(?::[0-9]{1,5})?')
 UPDATE_SOCKET = '/run/mdh-updater/control.sock'
@@ -595,7 +596,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 coverage_requested = parse_qs(request.query).get('coverage') == ['1']
                 return self.send_json(overview(self.data_dir, include_coverage=coverage_requested))
             if request.path in ('/api/history', '/api/radar', '/api/research', '/api/review',
-                                '/api/workstation', '/api/alerts', '/api/replay', '/api/lab', '/api/quality'):
+                                '/api/workstation', '/api/alerts', '/api/replay', '/api/lab', '/api/quality',
+                                '/api/maintenance'):
                 return self.analysis_route(request)
             if request.path == '/api/watchlist':
                 db = open_database(self.data_dir)
@@ -667,6 +669,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     result = alerts.status(db, now)
                 elif path == '/api/quality' and not args:
                     result = quality.status(db, now)
+                elif path == '/api/maintenance' and not args:
+                    result = maintenance.status(db, self.data_dir, now)
                 elif path == '/api/research':
                     view = args.get('view')
                     hours = args.get('hours', '24')
@@ -730,8 +734,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def post_route(self, request):
         if request.path == '/api/version':
             return self.request_update(request.query)
-        if request.path in ('/api/alerts', '/api/quality') and not request.query:
-            handler = quality.change if request.path == '/api/quality' else alerts.change
+        changes = {'/api/alerts': alerts.change, '/api/quality': quality.change, '/api/maintenance': maintenance.change}
+        if request.path in changes and not request.query:
+            handler = changes[request.path]
             payload = self.payload(1024)
             try:
                 db = database(self.data_dir/'market.sqlite3')

@@ -3,7 +3,7 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import releases
@@ -18,6 +18,15 @@ def run(**fields):
     return {**dict(id=17, run_number=2, event='push', head_sha=NEW, head_branch='main',
                    path='.github/workflows/container.yml', status='completed', conclusion='success',
                    repository=OFFICIAL, head_repository=OFFICIAL), **fields}
+
+
+def available():
+    return [dict(workflow_runs=[run()]), dict(status='ahead', merge_base_commit=dict(sha=OLD))]
+
+
+RELEASE = dict(tag_name='v1.5.0', draft=False, prerelease=False, target_commitish='main',
+               html_url='https://example.org/not-official', body='新功能\n第二行')
+TAGS = [dict(name='v1.5.0', commit=dict(sha=NEW))]
 
 
 class ReleasesTests(unittest.TestCase):
@@ -59,6 +68,91 @@ class ReleasesTests(unittest.TestCase):
             if expected == 'unknown':
                 self.assertIsNone(result['latest'])
                 self.assertTrue(result['warning'])
+
+    @patch('releases._cache', None)
+    @patch('releases._github')
+    def test_web_only_release_metadata_for_verified_tag_with_matching_commit(self, github):
+        github.side_effect = available()+[RELEASE, TAGS]+available()
+        result = releases.check(OLD)
+        self.assertEqual(result['latest']['release'], dict(version='v1.5.0', notes=RELEASE['body'],
+            url='https://github.com/baoyuy/MarketDataHub/releases/tag/v1.5.0'))
+        self.assertEqual([call.args[0] for call in github.call_args_list[2:]], ['releases/latest', 'tags?per_page=30'])
+        result['latest']['release']['version'] = 'edited'
+        self.assertEqual(releases.check(OLD, force=True)['latest']['release']['version'], 'v1.5.0')
+        self.assertEqual(github.call_count, 4)
+        result['latest'].pop('release')
+        self.assertEqual(releases.check_fresh(OLD), result)
+        self.assertEqual(github.call_count, 6)
+
+    @patch('releases._github')
+    def test_optional_release_failures_or_mismatches_never_change_an_approved_target(self, github):
+        for extra in ([OSError('offline')], [None], [dict(RELEASE, draft=True)], [dict(RELEASE, prerelease=True)],
+                      [dict(RELEASE, tag_name='../next')], [dict(RELEASE, tag_name=None)],
+                      [RELEASE, TimeoutError()], [RELEASE, [{'name': 'v1.5.0', 'commit': None}]],
+                      [dict(RELEASE, target_commitish=NEW), [dict(name='v1.5.0', commit=dict(sha=OLD))]],
+                      [RELEASE, [dict(name='v1.5.1', commit=dict(sha=NEW))]]):
+            with self.subTest(extra=extra), patch('releases._cache', None):
+                github.side_effect = available()+extra
+                result = releases.check(OLD)
+                self.assertEqual(result, dict(status='available', warning=None, latest=dict(revision=NEW,
+                    version='sha-2222222', url='https://github.com/baoyuy/MarketDataHub/actions/runs/17')))
+
+    @patch('releases._cache', None)
+    @patch('releases._github')
+    def test_release_notes_are_bounded_utf8_plain_text(self, github):
+        github.side_effect = available()+[dict(RELEASE, body='\ud800\u202e\0'+('好'*1000)), TAGS]
+        self.assertEqual(releases.check(OLD)['latest']['release']['notes'], '好'*499+'…')
+
+    @patch('releases.time.time', return_value=1000)
+    @patch('releases.HTTPSConnection')
+    def test_rate_limit_headers_and_network_errors_are_distinct(self, connect, clock):
+        response = connect.return_value.getresponse.return_value
+        for status, headers, expected in [
+            (429, {}, 1120), (429, {'Retry-After': '240'}, 1240),
+            (403, {'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1570'}, 1570),
+            (403, {'Retry-After': '300', 'X-RateLimit-Reset': '2000'}, 1300),
+            (429, {'Retry-After': '9'*10000}, 1120), (429, {'Retry-After': '99999'}, 4600)
+        ]:
+            response.status = status
+            response.getheader.side_effect = headers.get
+            result = releases.check_fresh(OLD)
+            self.assertEqual(result['retryAt'], expected*1000)
+            self.assertIn('限流', result['warning'])
+            self.assertIsNone(result['latest'])
+        response.status = 403
+        response.getheader.side_effect = {}.get
+        response.read.return_value = b'{"message":"You have exceeded a secondary rate limit."}'
+        self.assertIn('限流', releases.check_fresh(OLD)['warning'])
+        response.read.return_value = b'{"message":"Forbidden"}'
+        self.assertNotIn('限流', releases.check_fresh(OLD)['warning'])
+        connect.side_effect = TimeoutError('private network')
+        with patch('releases._cache', None):
+            result = releases.check(OLD)
+            self.assertIn('网络', result['warning'])
+            self.assertNotIn('private network', result['warning'])
+            self.assertEqual(result['retryAt'], 1120000)
+
+    @patch('releases.time.time', return_value=1000)
+    @patch('releases.time.monotonic')
+    @patch('releases._github')
+    def test_manual_refresh_obeys_rate_limit_even_if_only_notes_failed(self, github, monotonic, clock):
+        headers = {'Retry-After': '900'}
+        limited = releases.RateLimited(Mock(getheader=headers.get))
+        for responses in ([limited], [available()[0], limited], available()+[limited]):
+            with self.subTest(responses=responses), patch('releases._cache', None):
+                monotonic.return_value = 0
+                github.reset_mock()
+                github.side_effect = responses+available()+[RELEASE, TAGS]
+                result = releases.check(OLD)
+                self.assertEqual(result['status'], 'available' if len(responses) == 3 else 'unknown')
+                self.assertEqual(result['retryAt'], 1900000)
+                monotonic.return_value = 120
+                self.assertEqual(releases.check(OLD, force=True), result)
+                monotonic.return_value = 899
+                self.assertEqual(releases.check(OLD, force=True)['status'], 'unknown')
+                self.assertEqual(github.call_count, len(responses))
+                monotonic.return_value = 900
+                self.assertEqual(releases.check(OLD)['latest']['release']['version'], 'v1.5.0')
 
     @patch('releases.HTTPSConnection')
     def test_network_errors_redirects_and_oversized_or_invalid_responses_fail_closed(self, connect):

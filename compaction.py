@@ -19,7 +19,7 @@ from storage import DATA, database, encode, now_ms, put
 
 MAX_FILES = 128
 MAX_ROWS = 100_000
-MAX_BYTES = 8 * 1024**2
+MAX_BYTES = 16 * 1024**2
 MAX_DECODED = 40 * 1024**2
 HOUR = 3_600_000
 RESERVE = 512 * 1024**2
@@ -97,7 +97,9 @@ def candidates(db, after, now):
         return len(batch) > 1 and (full or len(batch) >= 64 or now-batch[0].created >= HOUR)
 
     for part in _catalog(db, after):
-        full = rows+part.rows > MAX_ROWS or size+part.size > MAX_BYTES
+        if not batch or part.day != batch[0].day:
+            limit = archive_metrics.tier_for(part.day, now).source_bytes
+        full = rows+part.rows > MAX_ROWS or size+part.size > limit
         if batch and (part.group != batch[0].group or full):
             if ready(full and part.group == batch[0].group):
                 return batch
@@ -187,10 +189,20 @@ def _merge(db, root, sources, resume):
         # events arrive during downtime, recovery retries this same output.
         with db:
             db.execute('INSERT INTO archive_merge(id,sources) VALUES(1,?)', (encode(selected),))
-    size, digest = archive.publish(root, path, table, level=6)
+    # The intent pins rows, not a codec level. Across a tier rollover (or a
+    # downgrade), publish reuses an existing output only after row comparison.
+    tier = archive_metrics.tier_for(first.day, now_ms())
+    size, digest = archive.publish(root, path, table, level=tier.level)
     target = Part(path, *first.group, first.first, last.last, table.num_rows, size, digest,
                   max(part.created for part in selected))
     target.checked_bytes(root)
+    if size > MAX_BYTES:
+        # Re-encoding is not guaranteed to shrink its inputs. Never switch to a
+        # file too large for historical playback or let this intent block every
+        # other partition. Retain both the sources and the unregistered output.
+        with db:
+            db.execute('DELETE FROM archive_merge WHERE id=1 AND sources=? AND target IS NULL', (encode(selected),))
+        raise ValueError(f'合并结果超出大小限制，保留源分片和未登记输出: {path}')
     _switch(db, selected, target, profile)
     _cleanup(db, root, selected, target)
     return selected
@@ -281,7 +293,7 @@ def run(stop):
         db.close()
 
 
-def verify(root=DATA):
+def verify(root=DATA, stop=None):
     """Audit a stopped volume or consistent snapshot, without draining or merging."""
     uri = (root/'market.sqlite3').resolve().as_uri()+'?mode=ro'
     with closing(sqlite3.connect(uri, uri=True)) as db:
@@ -290,6 +302,8 @@ def verify(root=DATA):
         count = rows = size = 0
         previous = None
         for part in _catalog(db, ''):
+            if stop is not None and stop.is_set():
+                raise InterruptedError('归档校验已中断')
             if previous and previous.group == part.group and previous.last >= part.first:
                 raise ValueError(f'分片序号范围重叠: {part.path}')
             part.read(root)

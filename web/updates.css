@@ -1,0 +1,16 @@
+#version-retry { margin-top: 6px; color: var(--amber); font-size: 12px }
+#version-notes p { max-height: 9em; overflow: auto; white-space: pre-wrap; padding: 0 4px 0 2px }
+#version-preflight {
+  display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 5px 8px;
+  background: var(--elevated); border-radius: 8px; padding: 10px 11px; margin-bottom: 10px;
+  font-size: 12px; color: var(--secondary);
+}
+#version-preflight dt { color: var(--muted) }
+#version-preflight dd { text-align: right; min-width: 0 }
+#version-stages { display: flex; list-style: none; padding: 0; gap: 5px; margin: 14px 16px 8px }
+#version-stages li {
+  flex: 1; color: var(--muted); text-align: center; font-size: 12px; padding-top: 6px;
+  border-top: 3px solid var(--line);
+}
+#version-stages .done { color: var(--accent); border-color: currentColor }
+#version-stages [aria-current] { color: var(--amber); border-color: currentColor; font-weight: 600 }

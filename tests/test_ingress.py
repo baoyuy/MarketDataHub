@@ -64,6 +64,22 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.ids(), [])
         self.assertEqual(self.spool.pending, 0)
 
+    def test_empty_heartbeat_writer_lock_does_not_disconnect_or_skip_next_watch_edit(self):
+        self.db.execute('PRAGMA busy_timeout=1')
+        process = Mock(stdin=io.BytesIO())
+        with closing(storage.database(self.path)) as writer:
+            def lines():
+                writer.execute('BEGIN IMMEDIATE')
+                yield b'[]\n'
+                writer.rollback()
+                yield batch(7)
+            with patch.object(ingress,'batches',return_value=lines()), self.assertLogs(level='WARNING'), \
+                    patch.object(collector.time,'monotonic',side_effect=[1,3]):
+                collector._follow(self.db,process,('BTCUSDT',),self.spool)
+        self.assertEqual(self.ids(),[7])
+        self.assertEqual(json.loads(process.stdin.getvalue()),list(storage.DEFAULT_WATCH))
+        process.terminate.assert_not_called()
+
     def test_rollback_cannot_ack_a_partly_processed_batch(self):
         self.spool.stage(batch(5, 6), storage.now_ms())
         self.db.execute("CREATE TRIGGER fail BEFORE INSERT ON alert_tape BEGIN SELECT RAISE(ROLLBACK,'fail'); END")

@@ -3,6 +3,7 @@
 import json
 import shutil
 from datetime import datetime, timezone
+from typing import NamedTuple
 
 
 DAY = 86_400_000
@@ -115,6 +116,39 @@ def record(db, path, profile):
 
 def _day(ms):
     return datetime.fromtimestamp(ms/1000, timezone.utc).strftime('%Y-%m-%d')
+
+
+class Tier(NamedTuple):
+    name: str
+    span: str
+    level: int
+    source_bytes: int
+
+
+HOT = Tier('热层', '最近 7 天', 6, 8 * 1024**2)
+WARM = Tier('温层', '7–89 天前', 9, 12 * 1024**2)
+COLD = Tier('冷层', '90 天前及更早', 12, 16 * 1024**2)
+
+
+def tier_for(day, now):
+    # Compare canonical UTC event days, never file age or backfill receipt time.
+    if day >= _day(now-6*DAY):
+        return HOT
+    return WARM if day >= _day(now-89*DAY) else COLD
+
+
+def tiers(db, now_ms):
+    """Current partition policy, not a claim that old singletons were re-encoded."""
+    result = {tier: dict(name=tier.name, range=tier.span, level=tier.level, parts=0, rows=0, bytes=0)
+              for tier in (HOT, WARM, COLD)}
+    if db is not None and _ready(db):
+        for day, parts, rows, size in db.execute('''SELECT day,sum(parts),sum(rows),sum(bytes)
+                FROM archive_counts GROUP BY day'''):
+            item = result[tier_for(day, now_ms)]
+            item['parts'] += parts
+            item['rows'] += rows
+            item['bytes'] += size
+    return list(result.values())
 
 
 def initialize_intake(db):

@@ -22,6 +22,7 @@
 !official.py
 !trade_repair.py
 !operations.py
+!maintenance.py
 !series_quality.py
 !stream_quality.py
 !compaction.py

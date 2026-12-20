@@ -77,7 +77,11 @@ def initialize(db):
             except (ValueError, TypeError, AttributeError):
                 continue
             if type(prior) is int and 0 <= prior <= MAX_ID:
-                db.execute('INSERT OR IGNORE INTO trade_watermarks VALUES(?,?,?,?,?)',
+                # An older image may have continued logging prints during a
+                # rollback without knowing about our watermark table.
+                db.execute('''INSERT INTO trade_watermarks VALUES(?,?,?,?,?) ON CONFLICT(symbol,market)
+                              DO UPDATE SET since=excluded.since,high=excluded.high,stamp=excluded.stamp
+                              WHERE excluded.since<>since OR (excluded.high>high AND excluded.stamp>=stamp)''',
                            (symbol, 'spot' if name.startswith('spot_') else 'futures', since, prior, stamp))
         if not db.execute("INSERT OR IGNORE INTO settings VALUES('trade_recovered',0)").rowcount:
             return

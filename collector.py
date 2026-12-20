@@ -15,8 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import alerts
 import archive
-import backup
 import ingress
+import maintenance
 import operations
 import quality
 import trade_repair
@@ -237,13 +237,19 @@ def _follow(db, process, symbols, spool):
             continue  # Don't block staging on a watch heartbeat during writer contention.
         next_check = elapsed+1
         now = now_ms()
-        wanted = watchlist(db, now)
-        changed = set(wanted) != set(symbols)
-        if changed or elapsed >= next_heartbeat:
-            with db:
-                stream_quality.reconcile(db, wanted, now)
-                quality.windows(db, wanted, now)
-            next_heartbeat = elapsed+10
+        try:
+            wanted = watchlist(db, now)
+            changed = set(wanted) != set(symbols)
+            if changed or elapsed >= next_heartbeat:
+                with db:
+                    stream_quality.reconcile(db, wanted, now)
+                    quality.windows(db, wanted, now)
+                next_heartbeat = elapsed+10
+        except sqlite3.OperationalError:
+            # Watch bookkeeping is best effort. A short writer lock must not
+            # tear down healthy sockets, even on an empty heartbeat.
+            logging.warning('stream watch heartbeat delayed; keeping current subscriptions', exc_info=True)
+            continue
         if changed:
             process.stdin.write(json.dumps(wanted).encode()+b'\n')
             process.stdin.flush()
@@ -514,7 +520,8 @@ def serve():
     threading.Thread(target=operations.run, args=(STOP,), daemon=True, name='integrity').start()
     threading.Thread(target=quality.run, args=(STOP, request), daemon=True, name='quality').start()
     threading.Thread(target=quality.run, args=(STOP, request, True), daemon=True, name='recent-trades').start()
-    threading.Thread(target=backup.run, args=(STOP,), daemon=True, name='backup').start()
+    maintenance_thread = threading.Thread(target=maintenance.run, args=(STOP,), daemon=True, name='backup')
+    maintenance_thread.start()
     threading.Thread(target=alerts.run, args=(STOP,), daemon=True, name='alerts').start()
     next_run, active, failures, waiting = {}, {}, {}, set()
     previous = ()
@@ -568,7 +575,8 @@ def serve():
                 # A transient write lock is exactly when we must not abandon the spool.
                 logging.exception('cannot update collector heartbeat')
             STOP.wait(1)
-    stream_thread.join(timeout=10)
+    maintenance_thread.join(timeout=2)
+    stream_thread.join(timeout=8)
     compact_thread.join(timeout=5)
     archive_thread.join(timeout=5)
 

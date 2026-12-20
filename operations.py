@@ -5,10 +5,10 @@ import logging
 from contextlib import closing
 
 import archive_metrics
-import backup
+import maintenance
 import series_quality
 import stream_quality
-from storage import (DAY, DERIVATIVES, MINUTE, database, encode, event_day,
+from storage import (DATA, DAY, DERIVATIVES, MINUTE, database, encode, event_day,
                      now_ms, put, watchlist)
 
 
@@ -56,6 +56,7 @@ def run(stop):
         while not stop.is_set():
             try:
                 sample(db, now_ms(), backlog)
+                maintenance.sample(db, DATA, now_ms())
             except Exception:
                 db.rollback()
                 logging.exception('integrity audit failed')
@@ -88,8 +89,8 @@ def summary(db, data, now, archive, detailed=False, ingest=None):
         result = json.loads(snapshot[1])
         result['updated'] = snapshot[0]
     capacity = archive.get('storage') or archive_metrics.capacity(db, data, now)
-    maintenance = archive.get('compaction') or {}
-    saved = result['backup'] = backup.status(data)
+    merge = archive.get('compaction') or {}
+    saved = result['backup'] = maintenance.backup_summary(db, data)
     warnings = []
     if ingest:
         result['ingest'] = ingest
@@ -99,7 +100,7 @@ def summary(db, data, now, archive, detailed=False, ingest=None):
             warnings.append('行情批次尚未提交，正在重试')
     if capacity['warning']:
         warnings.append(capacity['warning'])
-    if maintenance.get('error') or maintenance.get('state') == 'blocked':
+    if merge.get('error') or merge.get('state') == 'blocked':
         warnings.append('分片合并受阻')
     if archive.get('error') or (archive.get('ageSec') or 0) > 30:
         warnings.append('归档异常或心跳已过期')
