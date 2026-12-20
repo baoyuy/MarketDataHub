@@ -903,6 +903,58 @@ db.close()
   assert.deepEqual(errors,[]);
 });
 
+test('maintenance: storage intake, cold status, actionable faults and resumable scrub on mobile', {timeout:25000}, async context => {
+  const {page,url,directory} = await dashboard(context);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const {stdout} = await execFileAsync('python3',['-B','-c',`
+from pathlib import Path
+import archive,archive_metrics,cold_storage,scrub,storage,sys
+root=Path(sys.argv[1]).resolve()
+db=storage.database(root/'market.sqlite3', initialize=True)
+now=storage.now_ms()
+prior=storage.event_day(now-storage.DAY)
+group=(prior,'futures','openInterestHist')
+with db:
+    db.execute('INSERT INTO archive_parts VALUES(?,?,?,?,?,?,?,?,?,?)',
+        (archive.part_path(group,1,2),*group,1,2,2,2400,'f'*64,now))
+    archive_metrics.intake(db,now,'futures','openInterestHist',2,2400,({'BTCUSDT':2},0,0),event_day=prior)
+    archive_metrics.intake(db,now-storage.DAY,'spot','depth',3,6000,({'ETHUSDT':3},0,0),event_day=prior)
+    db.execute('INSERT INTO settings VALUES(?,?)',(cold_storage.STATUS,storage.encode(dict(
+        target='local',updated=now,state='partial',copied=42,reused=1,bytes=10000))))
+scrub.step(db,root,now)
+print(prior)
+db.close()
+`,directory]);
+  const guest = await request.newContext({baseURL:url,extraHTTPHeaders:{Origin:url}});
+  context.after(() => guest.dispose());
+  const endpoint = `/api/maintenance?view=intake&day=${stdout.trim()}`;
+  assert.equal((await guest.get(endpoint)).status(),401);
+  assert.equal((await guest.post('/api/maintenance',{data:{action:'scrub'}})).status(),401);
+  await page.goto(`${url}/#system`);
+  await page.locator('#ops-intake').getByText('BTCUSDT').waitFor();
+  assert.match(await page.locator('#ops-intake-stats').innerText(),/跨日补写/);
+  assert.match(await page.locator('#ops-capacity').innerText(),/安全预留/);
+  assert.match(await page.locator('#ops-cold').innerText(),/42 片/);
+  assert.match(await page.locator('#ops-issues').innerText(),/文件缺失/);
+  assert.ok(await page.locator('#ops-issues').getByText('复制路径',{exact:true}).isEnabled());
+  await page.locator('#ops-intake-kind').selectOption('kinds');
+  assert.match(await page.locator('#ops-intake').innerText(),/openInterestHist/);
+  await page.locator('#ops-intake-day').fill(stdout.trim());
+  await page.locator('#ops-intake').getByText(/depth/).waitFor();
+  await page.locator('#ops-intake-kind').selectOption('symbols');
+  await page.locator('#ops-intake').getByText('ETHUSDT').waitFor();
+  await page.locator('#ops-latest').click();
+  await page.locator('#ops-intake').getByText('BTCUSDT').waitFor();
+  await page.locator('#ops-scrub').click();
+  await page.locator('#ops-scrub-state').getByText('排队中').waitFor();
+  assert.ok(await page.locator('#ops-scrub').isDisabled());
+  assert.equal((await page.request.get(`${url}${endpoint}&path=x`)).status(),400);
+  assert.equal((await page.request.get(`${url}/api/maintenance?view=intake&day=2026-02-30`)).status(),400);
+  await fitDesk(page,'#maintenance');
+  assert.deepEqual(errors,[]);
+});
+
 test('quality center: actual audit, manual queue, dates, mobile and guest restrictions', {timeout:25000}, async context => {
   const {page,url,directory} = await dashboard(context);
   const errors = [];

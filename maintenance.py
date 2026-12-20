@@ -10,6 +10,9 @@ from pathlib import Path
 
 import archive_metrics
 import backup
+import capacity
+import cold_storage
+import scrub
 import storage
 from storage import DATA, database, now_ms, put
 
@@ -91,6 +94,10 @@ def change(db, args, now):
     """Caller holds BEGIN IMMEDIATE, serializing mode changes and double clicks."""
     if not isinstance(args, dict) or not _ready(db):
         raise ValueError('备份请求无效。')
+    if args == {'action':'scrub'}:
+        scrub.request(db, now)
+        log(db,'归档巡检','info',now,'已申请巡检在线分片')
+        return {'ok':True}
     info = _backup(db, now)
     if not info['configured']:
         raise ValueError('请检查采集器与独立备份目录。')
@@ -278,6 +285,7 @@ def status(db, root, now):
     files = dict(db=size(backup.DB), wal=size(backup.DB+'-wal'),
                  spool=size('stream-spool.sqlite3')+size('stream-spool.sqlite3-wal'))
     result = dict(updated=now, services=[], tiers=archive_metrics.tiers(db,now), files=files,
+                  capacity=capacity.status(db,root,now), cold=cold_storage.status(db), scrub=scrub.status(db),
                   flow=dict(pending=0,inRate=None,outRate=None,drainSeconds=None),
                   backup=dict(configured=False,mode='manual',snapshots=[],jobs=[]), logs=[])
     if not _ready(db):

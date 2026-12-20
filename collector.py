@@ -19,6 +19,7 @@ import ingress
 import maintenance
 import operations
 import quality
+import scrub
 import trade_repair
 import compaction
 import series_quality
@@ -524,6 +525,7 @@ def serve():
     archive_thread.start()
     compact_thread.start()
     threading.Thread(target=operations.run, args=(STOP,), daemon=True, name='integrity').start()
+    threading.Thread(target=scrub.run, args=(STOP,), daemon=True, name='archive-scrub').start()
     threading.Thread(target=quality.run, args=(STOP, request), daemon=True, name='quality').start()
     threading.Thread(target=quality.run, args=(STOP, request, True), daemon=True, name='recent-trades').start()
     maintenance_thread = threading.Thread(target=maintenance.run, args=(STOP,), daemon=True, name='backup')

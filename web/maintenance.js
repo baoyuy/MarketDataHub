@@ -3,13 +3,16 @@
 window.Maintenance = (() => {
   const id = key => byId(`ops-${key}`);
   const number = n => price(n, 0);
-  const states = { ok:'正常', warn:'需关注', error:'异常', idle:'空闲', pending:'排队中', running:'进行中', done:'完成', info:'信息' };
-  const tones = { ok:'up', warn:'neutral', error:'down', idle:'muted', pending:'neutral', running:'neutral', done:'up', info:'muted' };
+  const states = { ok:'正常', warn:'需关注', error:'异常', idle:'空闲', pending:'排队中', running:'进行中', done:'完成', info:'信息',
+    waiting:'等待归档积压消退', partial:'还有待同步批次' };
+  const tones = { ok:'up', warn:'neutral', error:'down', idle:'muted', pending:'neutral', running:'neutral', done:'up', info:'muted',
+    waiting:'neutral', partial:'neutral' };
   const modes = { manual:'仅手动', full:'每日全量', incremental:'每日增量' };
   const tasks = { full:'全量备份', incremental:'增量备份', verify:'快照校验', drill:'恢复演练' };
   const badge = key => element('span', states[key] || key, `ops-badge ${tones[key] || 'muted'}`);
   const filterKey = 'mdh-ops-log-filter';
   let data, busy = false, selected, mode, service = '';
+  let intake, intakeRequest, chosenDay, scrubbing = false;
 
   function init() {
     // Only the fixed layout is HTML. All server data, including log entries, uses text nodes.
@@ -24,6 +27,45 @@ window.Maintenance = (() => {
         <dl id="ops-files" class="ops-stats"></dl>
         <div id="ops-tiers"></div>
         <p class="note">三层共用行情卷。压缩级别只用于后续多分片合并，不单独重写旧文件，不按层删除数据。</p>
+      </article>
+      <article class="panel ops-wide" id="ops-storage" hidden>
+        <div class="panel-heading"><h2>存储趋势与预算</h2><span id="ops-sampled" class="muted"></span></div>
+        <dl id="ops-capacity" class="ops-stats"></dl>
+        <p id="ops-warning" class="neutral" role="status" hidden></p>
+        <div class="ops-split">
+          <section>
+            <h3>日均净增长</h3>
+            <div id="ops-growth"></div>
+          </section>
+          <section>
+            <h3>扩容预算 <span class="muted">扣除预留空间</span></h3>
+            <div id="ops-forecast"></div>
+            <p class="note">优先采用近 7 天日均值，样本不足时用近 24 小时。磁盘与行情数据取较高的净增值，不相加。合并节省已计入净增长。</p>
+          </section>
+        </div>
+        <div class="panel-heading ops-subhead">
+          <h2>每日归档写入 <span class="tag">UTC 写入日</span></h2>
+          <div class="ops-actions">
+            <input type="date" id="ops-intake-day" min="1970-01-01" aria-label="归档写入日 UTC" required>
+            <button id="ops-latest">最新</button>
+            <select id="ops-intake-kind" aria-label="写入明细分组"><option value="symbols">按币种</option><option value="kinds">按类型</option></select>
+          </div>
+        </div>
+        <div id="ops-days" role="group" aria-label="近期有记录的 UTC 写入日，选择查看明细"></div>
+        <dl id="ops-intake-stats" class="ops-stats" hidden></dl>
+        <div id="ops-intake" class="table-wrap" role="region" aria-label="当日写入明细"></div>
+        <p class="note">上方列出近 30 天有记录的写入日，随采样更新；可选更早日期查实时汇总。统计不计合并重写。跨日补写是写入更早事件日的部分。币种大小按分片内行数分摊；无法区分时显示「—」。</p>
+      </article>
+      <article class="panel ops-wide" id="ops-protection" hidden>
+        <div class="panel-heading"><h2>归档巡检与冷副本</h2>
+          <div class="ops-actions"><span id="ops-scrub-state"></span><button id="ops-scrub">立即巡检</button></div>
+        </div>
+        <p id="ops-scrub-message" role="status" hidden></p>
+        <dl id="ops-scrub-stats" class="ops-stats"></dl>
+        <p id="ops-scrub-time" class="note"></p>
+        <div id="ops-issues"></div>
+        <p class="note">采集器定期分批巡检。发现异常后，用命令行从可信快照恢复到独立目录，以在线索引的 SHA-256 校验，不在线覆盖原件。</p>
+        <div id="ops-cold"></div>
       </article>
       <article class="panel ops-wide" id="ops-backup">
         <div class="panel-heading"><h2>行情备份与恢复演练</h2><span class="tag" id="ops-backup-status"></span></div>
@@ -57,6 +99,13 @@ window.Maintenance = (() => {
         </div>
         <div id="ops-logs" class="table-wrap"></div>
       </article>`;
+    id('intake-day').onchange = () => chooseDay(id('intake-day').value);
+    id('latest').onclick = () => chooseDay(undefined);
+    id('intake-kind').onchange = () => { id('intake').scrollTop = 0; if (intake) breakdown(); };
+    id('scrub').onclick = startScrub;
+    window.addEventListener('hashchange', () => {
+      if (location.hash !== '#system') intakeRequest?.abort();
+    });
     id('mode').onchange = () => {
       mode = id('mode').value === data.backup.mode ? undefined : id('mode').value;
       lock();
@@ -78,9 +127,9 @@ window.Maintenance = (() => {
   }
 
   function stats(key, fields) {
-    id(key).replaceChildren(...fields.map(([label, value]) => {
+    id(key).replaceChildren(...fields.map(([label, value, tone]) => {
       const group = element('div');
-      group.append(element('dt', label), element('dd', value));
+      group.append(element('dt', label), element('dd', value, tone));
       return group;
     }));
   }
@@ -105,14 +154,213 @@ window.Maintenance = (() => {
     }));
     const total = tiers.reduce((sum, tier) => sum+tier.bytes, 0);
     id('tiers').replaceChildren(...tiers.map(item => {
-      const row = element('div'), bar = element('progress');
-      bar.max = total || 1;
-      bar.value = item.bytes;
-      bar.setAttribute('aria-label', `${item.name}占归档容量`);
+      const row = element('div'), bar = meter(item.bytes, total || 1, `${item.name}占归档容量`);
       row.append(element('strong', item.name), element('span', item.range, 'muted'), element('b', bytes(item.bytes)), bar,
         element('span', `${number(item.rows)} 条 · ${number(item.parts)} 片`, 'muted'), element('span', `ZSTD ${item.level}`, 'muted'));
       return row;
     }));
+  }
+
+  function meter(value, total, label) {
+    const bar = element('progress');
+    bar.max = total;
+    bar.value = value;
+    bar.setAttribute('aria-label', label);
+    return bar;
+  }
+
+  function capacity() {
+    const c = data.capacity;
+    id('storage').hidden = !c;
+    if (!c) return intakeRequest?.abort();
+    id('sampled').textContent = c.updated ? `采样 ${timeText(c.updated)} UTC+8` : '等待磁盘采样';
+    const days = !Number.isFinite(c.remainingDays) ? '—' : c.remainingDays === 0 && c.freeBytes > c.reserveBytes
+      ? '<0.1 天' : `${price(c.remainingDays,1)} 天`;
+    stats('capacity', [['磁盘总量', bytes(c.totalBytes)], ['剩余空间', bytes(c.freeBytes)], ['安全预留', bytes(c.reserveBytes)],
+      ['预计日增', bytes(c.dailyBytes)], ['预计可用', days]]);
+    id('warning').hidden = !c.warning && !c.spike;
+    id('warning').textContent = [c.warning, c.spike && !c.warning?.includes('突增') && '近一小时占用突增'].filter(Boolean).join(' · ');
+    const delta = value => (value > 0 ? '+' : '') + bytes(value);
+    const metrics = [['磁盘整体','diskBytes'], ['行情数据','dataBytes'], ['归档','archiveBytes','muted'], ['主库','dbBytes','muted'],
+      ['WAL','walBytes','muted'], ['接收缓冲','spoolBytes','muted'], ['合并节省','savedBytes']];
+    const header = element('div');
+    header.append(element('span','项目'),element('span','近 24 小时'),element('span','近 7 天'));
+    id('growth').replaceChildren(header, ...metrics.map(([name,key,tone]) => {
+      const line = element('div',null,tone);
+      const format = key === 'savedBytes' ? bytes : delta;
+      line.append(element('span',name), element('span',format(c.day?.[key])), element('span',format(c.week?.[key])));
+      return line;
+    }));
+    const budget = c.freeBytes - c.reserveBytes;
+    const forecast = (c.projections || []).map(row => {
+      const line = element('div');
+      const shortage = row.shortfallBytes > 0;
+      line.append(element('span',`${row.days} 天`), element('b',`新增 ${bytes(row.bytes)}`),
+        element('span', shortage ? `需扩容 ${bytes(row.shortfallBytes)}` : row.shortfallBytes === 0 ? '预计充足' : '—', shortage ? 'neutral' : 'muted'));
+      if (Number.isFinite(c.freeBytes) && Number.isFinite(c.reserveBytes) && Number.isFinite(row.bytes)) {
+        line.append(meter(row.bytes, Math.max(1,budget), `${row.days} 天预计新增占可用预算`));
+      }
+      return line;
+    });
+    if (!forecast.length) forecast.push(element('p','样本不足或未出现净增长，暂不估算。','muted'));
+    id('forecast').replaceChildren(...forecast);
+    id('intake-day').max = new Date(data.updated).toISOString().slice(0,10);
+    chooseDay(chosenDay, true);
+  }
+
+  // Follow the newest recorded UTC day until the operator pins a date.
+  function chooseDay(value, refreshing = false) {
+    chosenDay = value;
+    const field = id('intake-day'), days = data.capacity.days || [];
+    const day = value ?? days[0]?.day ?? '';
+    if (field.value !== day) field.value = day;
+    const strip = id('days'), peak = Math.max(1,...days.map(item => item.bytes));
+    strip.hidden = !days.length;
+    const key = JSON.stringify(days);
+    if (strip.dataset.days !== key) {
+      const left = strip.scrollLeft;
+      const focus = strip.contains(document.activeElement) && document.activeElement.dataset.day;
+      strip.replaceChildren(...days.map(item => {
+        const button = element('button');
+        button.dataset.day = item.day;
+        button.title = `${item.day} UTC · ${bytes(item.bytes)} · ${number(item.rows)} 条`;
+        button.setAttribute('aria-label',button.title);
+        button.append(element('time',item.day.slice(5)), meter(item.bytes,peak,'与最大单日写入量对比'), element('span',bytes(item.bytes)));
+        button.onclick = () => chooseDay(item.day);
+        return button;
+      }));
+      if (focus) [...strip.children].find(button => button.dataset.day === focus)?.focus({preventScroll:true});
+      strip.scrollLeft = left;
+      strip.dataset.days = key;
+    }
+    for (const button of strip.children) {
+      const active = button.dataset.day === day;
+      button.setAttribute('aria-pressed',active);
+      if (active && !refreshing) button.scrollIntoView({block:'nearest',inline:'nearest'});
+    }
+    loadIntake(day);
+  }
+
+  async function loadIntake(day) {
+    intakeRequest?.abort();
+    const area = id('intake');
+    function empty(text) {
+      intake = undefined;
+      id('intake-stats').hidden = true;
+      area.replaceChildren(element('p',text,'placeholder'));
+    }
+    if (!day || !id('intake-day').validity.valid) return empty(chosenDay == null ? '暂无归档写入记录' : '请选择有效的写入日');
+    if (intake?.day !== day) empty('正在读取写入明细…');
+    const controller = intakeRequest = new AbortController();
+    try {
+      const result = await request(`/api/maintenance?view=intake&day=${encodeURIComponent(day)}`,controller.signal);
+      if (controller.signal.aborted) return;
+      if (result.day !== day) return empty('写入日期不匹配，请刷新重试。');
+      if (result.rows == null) return empty('该写入日暂无统计记录');
+      intake = result;
+      id('intake-stats').hidden = false;
+      stats('intake-stats', [['写入条数',number(result.rows)], ['写入大小',bytes(result.bytes)],
+        ['其中跨日补写条数',number(result.lateRows)], ['跨日补写大小',bytes(result.lateBytes)]]);
+      breakdown();
+    } catch (error) {
+      if (!controller.signal.aborted) empty(`读取写入明细失败：${error.message}`);
+    }
+  }
+
+  function breakdown() {
+    const group = id('intake-kind').value, symbols = group === 'symbols';
+    const rows = intake[group].map(row => [row.name, `${number(row.rows)} 条`, bytes(row.bytes), share(row.bytes,intake.bytes)]);
+    table('intake',[symbols ? '币种' : '市场 : 类型','写入条数', symbols ? '估算大小' : '写入大小','大小占比'],rows,'暂无分组数据');
+  }
+
+  function lockScrub() {
+    const job = data.scrub;
+    id('scrub').disabled = scrubbing || !job || job.requested || ['running','waiting'].includes(job.state);
+  }
+
+  async function startScrub() {
+    if (id('scrub').disabled) return;
+    scrubbing = true;
+    lockScrub();
+    const message = id('scrub-message');
+    message.hidden = false;
+    message.className = 'muted';
+    message.textContent = '正在提交巡检…';
+    try {
+      await mutate('/api/maintenance', {method:'POST', body:JSON.stringify({action:'scrub'})});
+      message.className = 'up';
+      message.textContent = '巡检已提交，进度将在本页自动刷新。';
+      if (state.view === 'system') await refresh();
+    } catch (error) {
+      message.className = 'down';
+      message.textContent = `提交失败：${error.message}`;
+    } finally {
+      scrubbing = false;
+      lockScrub();
+    }
+  }
+
+  function copyField(item, label, value) {
+    const text = element('code',value || '—'), button = element('button',label);
+    button.disabled = !value;
+    button.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(value);
+        button.textContent = '已复制';
+      } catch {
+        // The Clipboard API is often unavailable on a plain HTTP LAN deployment.
+        window.getSelection()?.selectAllChildren(text);
+        button.textContent = '请手动复制';
+      }
+    };
+    item.append(text,button);
+  }
+
+  function issue(row) {
+    const item = element('div');
+    const market = {spot:'现货', futures:'永续'}[row.market] || row.market;
+    item.append(element('span',row.path ? `${row.day} UTC · ${market} · ${row.kind}` : `异常 #${row.id} · 路径无效`),
+      element('time',`${timeText(row.updated)} UTC+8`,'muted'), element('p',row.reason,'down'));
+    copyField(item,'复制路径',row.path);
+    if (row.checksum) copyField(item,'复制校验码',row.checksum);
+    return item;
+  }
+
+  function protection() {
+    const {scrub:job, cold} = data;
+    id('protection').hidden = !job;
+    if (!job) return;
+    lockScrub();
+    id('scrub-state').replaceChildren(badge(job.requested ? 'pending' : job.state));
+    stats('scrub-stats', [['本轮已查分片',number(job.checked)], ['校验通过大小',bytes(job.bytes)],
+      ['本轮异常',number(job.failed),job.failed > 0 && 'down'], ['未解决',number(job.open),job.open > 0 && 'down']]);
+    const issues = job.issues || [];
+    id('scrub-time').textContent = [job.started && `开始 ${timeText(job.started,true)}`,
+      job.finished ? `结束 ${timeText(job.finished,true)}` : job.updated && `更新 ${timeText(job.updated,true)}`,
+      job.started || job.updated ? 'UTC+8' : '等待首次巡检',
+      job.open > 0 && `未解决 ${number(job.open)} 项，展示 ${issues.length} 项`].filter(Boolean).join(' · ');
+    const list = id('issues'), key = JSON.stringify(issues);
+    if (list.dataset.issues !== key) {
+      const top = list.scrollTop;
+      list.replaceChildren(...issues.map(issue));
+      list.scrollTop = top;
+      list.dataset.issues = key;
+    }
+    const title = element('h3','冷副本 · 最近批次'), note = element('p',null,'note');
+    const target = {local:'独立目录', s3:'S3'}[cold?.target];
+    if (target) {
+      title.append(badge(cold.state));
+      note.append(`${target} · 新复制 ${number(cold.copied)} 片 · 复用 ${number(cold.reused)} 片 · 共校验 ${bytes(cold.bytes)} · ${timeText(cold.updated,true)} UTC+8。`,
+        cold.state === 'partial' ? '请继续运行同步任务。' : '');
+    } else if (cold?.state === 'error') {
+      title.append(badge('error'));
+      note.append('同步记录异常，请查看冷副本任务日志。');
+    } else {
+      title.append(element('span','暂无同步记录','muted'));
+      note.append('另挂载独立存储后，可在独立任务执行 ',element('code','python3 -B cold_storage.py sync /cold'),'。S3 配置见仓库 docs/cold-storage.md。');
+    }
+    note.append('冷副本保留主盘原件，不自动迁移或删除数据。');
+    id('cold').replaceChildren(title,note);
   }
 
   function options(key, entries, value) {
@@ -216,6 +464,8 @@ window.Maintenance = (() => {
     if (!data) init();
     data = payload;
     operations();
+    capacity();
+    protection();
     backup();
     logs();
   }

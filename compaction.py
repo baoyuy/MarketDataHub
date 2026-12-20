@@ -57,8 +57,12 @@ class Part(NamedTuple):
         return data
 
     def read(self, root):
+        return self.validate(self.checked_bytes(root))
+
+    def validate(self, data):
+        """Validate the Parquet contents after the caller has checked size and digest."""
         import pyarrow.compute as pc
-        table = archive.read_table(self.checked_bytes(root))
+        table = archive.read_table(data)
         if table.num_rows != self.rows or not self.rows or not table.schema.equals(archive.schema()):
             raise ValueError(f'归档行数或字段不符: {self.path}')
         ids = table['id']

@@ -158,11 +158,16 @@ def initialize_intake(db):
         db.execute('''CREATE TABLE IF NOT EXISTS archive_intake(
             day TEXT,market TEXT,kind TEXT,symbol TEXT,rows INTEGER,bytes INTEGER,
             PRIMARY KEY(day,market,kind,symbol)) WITHOUT ROWID''')
+        # Keep the original intake schema writable by older collectors. A day
+        # spanning an upgrade or rollback may have only partial classification.
+        db.execute('''CREATE TABLE IF NOT EXISTS archive_intake_dates(
+            day TEXT PRIMARY KEY, classified INTEGER, late_rows INTEGER, late_bytes INTEGER
+        ) WITHOUT ROWID''')
         db.execute('''CREATE TABLE IF NOT EXISTS integrity_days(
             day TEXT PRIMARY KEY, generated INTEGER NOT NULL, payload TEXT NOT NULL) WITHOUT ROWID''')
 
 
-def intake(db, created, market, kind, rows, size, profile):
+def intake(db, created, market, kind, rows, size, profile, event_day=None):
     if profile is None:
         return
     day = _day(created)
@@ -172,6 +177,12 @@ def intake(db, created, market, kind, rows, size, profile):
         offset += count
     db.executemany('''INSERT INTO archive_intake VALUES (?,?,?,?,?,?)
         ON CONFLICT(day,market,kind,symbol) DO UPDATE SET rows=rows+excluded.rows,bytes=bytes+excluded.bytes''', batch)
+    if event_day is not None:
+        late = event_day < day
+        db.execute('''INSERT INTO archive_intake_dates VALUES(?,?,?,?)
+            ON CONFLICT(day) DO UPDATE SET classified=classified+excluded.classified,
+                late_rows=late_rows+excluded.late_rows,late_bytes=late_bytes+excluded.late_bytes''',
+                   (day, rows, rows if late else 0, size if late else 0))
 
 
 def capacity(db, data, now):

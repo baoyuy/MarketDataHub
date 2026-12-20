@@ -17,6 +17,9 @@
 !archive.py
 !archive_metrics.py
 !backup.py
+!capacity.py
+!cold_storage.py
+!scrub.py
 !ingress.py
 !quality.py
 !quality_calendar.py

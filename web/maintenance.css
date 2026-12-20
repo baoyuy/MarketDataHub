@@ -17,11 +17,11 @@
 #ops-tiers > div:nth-child(2) { --tier:var(--accent) }
 #ops-tiers > div:nth-child(3) { --tier:var(--blue) }
 #ops-tiers b { text-align:right; font-weight:600 }
-#ops-tiers progress { grid-column:1/-1; width:100%; height:5px; margin-block:4px; border:0; border-radius:4px;
-  overflow:hidden; background:var(--line); accent-color:var(--tier) }
-#ops-tiers progress::-webkit-progress-bar { background:var(--line) }
-#ops-tiers progress::-webkit-progress-value { background:var(--tier) }
-#ops-tiers progress::-moz-progress-bar { background:var(--tier) }
+#maintenance progress { grid-column:1/-1; width:100%; height:5px; margin-block:4px; border:0; border-radius:4px;
+  overflow:hidden; background:var(--line); accent-color:var(--tier,var(--accent)) }
+#maintenance progress::-webkit-progress-bar { background:var(--line) }
+#maintenance progress::-webkit-progress-value { background:var(--tier,var(--accent)) }
+#maintenance progress::-moz-progress-bar { background:var(--tier,var(--accent)) }
 #ops-tiers progress + span { grid-column:1/3 }
 #ops-tiers span:last-child { text-align:right }
 #ops-tiers + .note { border-top:1px solid var(--rule) }
@@ -35,18 +35,52 @@
 #maintenance button { background:var(--tint); color:var(--accent); flex:1; font-weight:550 }
 #maintenance button:enabled:hover { background:color-mix(in srgb,var(--accent) 20%,var(--panel)) }
 #maintenance :disabled { opacity:.55; cursor:not-allowed }
-#ops-message { padding:10px var(--pad); background:var(--elevated); font-size:13px; overflow-wrap:anywhere }
+#ops-message, #ops-scrub-message, #ops-warning { padding:10px var(--pad); background:var(--elevated); font-size:13px; overflow-wrap:anywhere }
 #maintenance .table-wrap { max-height:340px; scrollbar-width:thin }
 #maintenance .placeholder { min-height:70px; border-top:1px solid var(--rule) }
 #maintenance th { position:sticky; top:0; background:var(--elevated) }
 #maintenance :is(th,td) { padding:11px var(--pad); text-align:left }
 #maintenance :is(th,td):last-child { width:100%; white-space:normal; overflow-wrap:anywhere }
 #maintenance td:first-child { color:var(--muted); font-size:12px }
+#maintenance h3 { display:flex; align-items:center; flex-wrap:wrap; gap:5px 12px; margin:0; font-size:14px; font-weight:600 }
+#maintenance h3 .muted { font-size:12px; font-weight:450 }
+#maintenance .ops-split { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+#maintenance .ops-split section, #ops-cold { padding:16px var(--pad); overflow-wrap:anywhere }
+#maintenance .ops-split section + section { border-left:1px solid var(--rule) }
+#maintenance .ops-split .note, #ops-cold .note { padding:10px 0 0 }
+#ops-growth { margin-top:9px; text-align:right; font-size:13px }
+#ops-growth > div { display:grid; grid-template-columns:1fr 1.2fr 1.2fr; gap:8px; padding-block:5px }
+#ops-growth > div + div { border-top:1px solid var(--rule) }
+#ops-growth span:first-child { text-align:left }
+#ops-growth > :first-child, #ops-growth .muted { color:var(--muted); font-size:12px }
+#ops-growth .muted span:first-child { padding-left:12px }
+#ops-forecast { margin-top:14px; display:grid; gap:9px; font-size:13px }
+#ops-forecast > div { display:grid; grid-template-columns:auto 1fr auto; gap:4px 12px; align-items:baseline }
+#ops-forecast b { font-weight:550 }
+#ops-forecast .neutral ~ progress { --tier:var(--amber) }
+#ops-cold, #maintenance .ops-subhead, #ops-intake + .note { border-top:1px solid var(--rule) }
+#ops-storage .ops-actions { display:grid; grid-template-columns:minmax(0,1.5fr) auto minmax(0,1fr) }
+#ops-intake-day { min-width:0; padding-inline:9px; background:var(--bg); border:1px solid var(--line); border-radius:7px; font-size:13px }
+#ops-days { display:flex; overflow-x:auto; gap:6px; scrollbar-width:thin; margin:0 var(--pad) 14px; padding-bottom:4px }
+#maintenance #ops-days button { display:grid; flex:0 0 93px; grid-template-columns:minmax(0,1fr); gap:1px; font-size:12px; padding:7px;
+  border:1px solid var(--rule); background:var(--bg); color:var(--secondary); --tier:var(--blue) }
+#maintenance #ops-days button:is([aria-pressed=true],:hover) { border-color:var(--accent); background:var(--tint); color:var(--accent); --tier:var(--accent) }
+#maintenance #ops-intake :is(td,th) { width:25%; white-space:normal; overflow-wrap:anywhere; text-align:right }
+#maintenance #ops-intake :is(td,th):first-child { text-align:left }
+#maintenance #ops-intake td:first-child { color:var(--text); font-size:13px }
+#ops-protection .ops-actions { align-items:center; gap:14px }
+#ops-issues { max-height:330px; overflow:auto; scrollbar-width:thin }
+#ops-issues > div { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 12px; align-items:center;
+  padding:12px var(--pad); font-size:13px; border-top:1px solid var(--rule); overflow-wrap:anywhere }
+#ops-issues p { grid-column:1/-1 }
+#ops-issues button { justify-self:end }
+#ops-issues code, #ops-cold code { user-select:all; font:12px/1.6 ui-monospace,monospace; color:var(--secondary) }
 @media(max-width:1000px) {
   #maintenance { grid-template-columns:minmax(0,1fr) }
 }
 @media(max-width:760px) {
-  #maintenance .ops-controls { grid-template-columns:minmax(0,1fr) }
+  #maintenance .ops-controls, #maintenance .ops-split { grid-template-columns:minmax(0,1fr) }
+  #maintenance .ops-split section + section { border-left:0; border-top:1px solid var(--rule) }
   #maintenance :is(table,tbody) { display:block; white-space:normal }
   #maintenance thead { display:none }
   #maintenance tr { display:grid; grid-template-columns:1fr auto; gap:6px 9px; align-items:center;
@@ -54,6 +88,12 @@
   #maintenance td { min-width:0; padding:0; border:0; overflow-wrap:anywhere }
   #maintenance td:first-child { grid-column:1/-1 }
   #maintenance td:last-child { grid-column:1/-1; color:var(--secondary) }
+  #maintenance #ops-intake tr { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #maintenance #ops-intake td { width:auto; grid-column:auto; text-align:left }
+  #maintenance #ops-intake td:nth-child(even) { text-align:right }
+  #ops-intake td:last-child::before { content:'占比 '; color:var(--muted) }
+  #ops-issues > div { grid-template-columns:minmax(0,1fr) }
+  #ops-issues button { justify-self:start }
 }
 @media(max-width:540px) {
   #maintenance .ops-stats:not(#ops-files) { grid-template-columns:repeat(2,minmax(0,1fr)); grid-auto-flow:row }

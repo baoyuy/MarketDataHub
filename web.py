@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, quote, urlparse
 import admin
 import alerts
 import archive_metrics
+import capacity
 import history
 import insights
 import lab
@@ -678,6 +679,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     result = quality.query(db, now, args)
                 elif path == '/api/maintenance' and not args:
                     result = maintenance.status(db, self.data_dir, now)
+                elif path == '/api/maintenance' and args.get('view') == 'intake' and set(args) == {'view', 'day'}:
+                    result = capacity.intake(db, now, args)
                 elif path == '/api/research':
                     view = args.get('view')
                     hours = args.get('hours', '24')

@@ -5,7 +5,9 @@ import logging
 from contextlib import closing
 
 import archive_metrics
+import capacity as disk_capacity
 import maintenance
+import scrub
 import series_quality
 import stream_quality
 from storage import (DATA, DAY, DERIVATIVES, MINUTE, database, encode, event_day,
@@ -57,6 +59,7 @@ def run(stop):
             try:
                 sample(db, now_ms(), backlog)
                 maintenance.sample(db, DATA, now_ms())
+                disk_capacity.sample(db, DATA, now_ms())
             except Exception:
                 db.rollback()
                 logging.exception('integrity audit failed')
@@ -100,6 +103,11 @@ def summary(db, data, now, archive, detailed=False, ingest=None):
             warnings.append('行情批次尚未提交，正在重试')
     if capacity['warning']:
         warnings.append(capacity['warning'])
+    forecast = disk_capacity.warning(db, data, now)
+    if forecast and forecast not in warnings:
+        warnings.append(forecast)
+    if scrub.has_faults(db):
+        warnings.append('在线归档巡检发现异常，请在系统状态中核对分片')
     if merge.get('error') or merge.get('state') == 'blocked':
         warnings.append('分片合并受阻')
     if archive.get('error') or (archive.get('ageSec') or 0) > 30:

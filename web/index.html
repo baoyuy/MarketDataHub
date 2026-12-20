@@ -283,16 +283,16 @@
           <p class="note" id="usage-note"></p>
         </article>
         <article class="panel archive-card">
-          <div class="panel-heading"><h2><i data-icon="database"></i>存储空间</h2><span class="muted">数据盘</span></div>
+          <div class="panel-heading"><h2><i data-icon="database"></i>归档占用估算</h2><span class="muted">仅在线分片</span></div>
           <dl class="archive-stats">
             <div><dt>可用空间</dt><dd id="disk-free">—</dd></div>
             <div><dt>总容量</dt><dd id="disk-total">—</dd></div>
-            <div><dt>日增量估算</dt><dd id="disk-growth">—</dd></div>
-            <div><dt>预计可用</dt><dd id="disk-days">—</dd></div>
+            <div><dt>归档日均量</dt><dd id="disk-growth">—</dd></div>
+            <div><dt>仅写归档可用</dt><dd id="disk-days">—</dd></div>
             <div><dt>30 天预计新增</dt><dd id="disk-30">—</dd></div>
             <div><dt>90 天预计新增</dt><dd id="disk-90">—</dd></div>
           </dl>
-          <p class="note">按近 7 个 UTC 事件日的归档量估算，观察不足 1 小时暂不推算。其他文件也会占用磁盘。</p>
+          <p class="note">按近 7 个 UTC 事件日的在线分片估算，未计主库、其他文件与预留空间。观察不足 1 小时暂不推算。扩容请看「存储趋势与预算」。</p>
           <dl class="archive-stats" id="profile">
             <div><dt>已分析事件</dt><dd id="profile-rows">—</dd></div>
             <div><dt>分片内重复率</dt><dd id="profile-rate">—</dd></div>
