@@ -91,6 +91,106 @@ class TradeRepairTests(unittest.TestCase):
             req.assert_called_once()
         self.assertEqual(self.state()['recovered'], 2)
 
+    def test_same_day_burst_is_bounded_and_progress_survives_eviction(self):
+        stamp = T-3*DAY
+        self.seen(1, 3, 5, 7, 9, 11, 13, t=stamp)
+        self.seen(1, 3, market='spot', t=stamp)
+        digest = 'a'*64
+
+        def load(*args, **kwargs):
+            self.assertFalse(self.db.in_transaction)
+            return dict(rows=[row(kwargs['start_id'], stamp)], checksum=digest)
+
+        with patch('official.load', side_effect=load) as mock:
+            self.check()
+            self.assertEqual(self.state()['recovered'], repair.DAILY_BURST)
+            self.assertNotIn('cached_checksum', mock.call_args_list[0].kwargs)
+            for call in mock.call_args_list[1:]:
+                self.assertEqual(call.args[1], 'futures')
+                self.assertEqual(call.kwargs['cached_checksum'], digest)
+        with patch('official.load', side_effect=[dict(rows=[row(10, stamp)], checksum=digest), None]):
+            self.check()
+        self.assertEqual(self.state()['pending'], 2)
+        self.assertEqual(self.state()['recovered'], 5)
+        with patch('official.load', side_effect=load):
+            self.check()
+            self.check()
+        self.assertEqual(self.state()['pending'], 0)
+        self.assertEqual(self.state()['recovered'], 7)
+
+    def test_daily_burst_follows_one_long_cursor_without_new_requests(self):
+        self.seen(1,12)
+        with patch.object(repair,'DAILY_PAGE',2), patch('official.load', side_effect=[
+                dict(rows=[row(i),row(i+1)], checksum='f'*64) for i in range(2,12,2)]) as daily:
+            self.check(NOW+3*DAY)
+            self.assertEqual(self.state()['trades'][0]['next'],10)
+            self.assertEqual(daily.call_count,4)
+            self.check(NOW+3*DAY+10_000)
+            self.assertEqual([c.kwargs['start_id'] for c in daily.call_args_list], [2,4,6,8,10])
+            self.assertNotIn('cached_checksum', daily.call_args.kwargs)
+        self.assertEqual(self.state()['recovered'],10)
+        self.assertEqual(self.state()['pending'],0)
+
+    def test_daily_burst_yields_to_live_ingress_and_archive_pressure(self):
+        self.seen(1, 3, 5, 7, t=T-3*DAY)
+        with self.db:
+            storage.put(self.db, '', 'collector', NOW, {'ingest': {'waiting': 12}})
+        with patch('official.load', side_effect=[dict(rows=[row(i,T-3*DAY)], checksum='b'*64)
+                                                for i in (2, 4)]) as load:
+            self.check()
+            self.assertEqual(load.call_count,1)
+            with self.db:
+                storage.put(self.db, '', 'collector', NOW+1, {'ingest': {'waiting': 0}})
+            with patch.object(repair,'BURST_BACKLOG',2):
+                self.check(NOW+10_000)
+            self.assertEqual(load.call_count,2)
+        self.assertEqual(self.state()['pending'],1)
+
+    def test_paginated_filters_include_old_failures_and_paused_jobs(self):
+        with self.db:
+            for n, state in enumerate(['unavailable', 'legacy', 'daily', 'pending']+['done']*107):
+                gap = repair._new(SYM, 'futures', n, n, T, T+n)
+                repair._save(self.db, gap._replace(state=state))
+            repair._save(self.db, repair._new('AAAUSDT', 'spot', 1, 1, T, T))
+
+        def page(**args):
+            return repair.page(self.db, NOW, args)
+
+        self.assertEqual(self.state()['failed'],1)
+        self.assertNotIn('unavailable', [g['state'] for g in self.state()['trades']])
+        self.assertEqual(page()['total'],112)
+        self.assertEqual(len(page()['trades']),50)
+        self.assertEqual(len(page(state='done', offset='100')['trades']),7)
+        self.assertEqual(page(state='open')['total'],5)
+        self.assertEqual(page(state='open', market='futures')['total'],4)
+        self.assertEqual(page(state='unavailable', symbol=SYM)['trades'][0]['id'],1)
+        self.assertEqual(page(state='paused')['trades'][0]['symbol'],'AAAUSDT')
+        self.assertEqual(page(state='pending')['total'],1)
+        self.assertEqual(page(state='daily')['total'],1)
+        with self.db:
+            self.db.execute('DELETE FROM watch_config')
+        self.assertEqual(page(state='paused')['total'],3)
+        self.assertEqual(page(state='pending')['total'],0)
+        self.assertEqual(page(state='daily')['total'],0)
+        self.assertEqual(repair.page(None,NOW,{})['total'],0)
+        for args in ({'market':'abc'}, {'symbol':'../'}, {'state':'all'}, {'offset':'-1'},
+                     {'offset':str(2**63)}, {'offset':None}, {'action':'retry'}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                page(**args)
+
+    def test_batch_retry_is_atomic_even_when_error_caught_inside_transaction(self):
+        with self.db:
+            for i in range(51):
+                gap = repair._new(SYM,'futures',i,i,T,T)
+                repair._save(self.db, gap._replace(state='unavailable' if i<50 else 'done', error='失败'))
+            for ids in ([], [1,1], [1,'2'], [1,True], [1,0], [1,2**63], [1,51], [1,52], list(range(1,52))):
+                with self.subTest(ids=ids), self.assertRaises(ValueError):
+                    repair.retry_many(self.db, ids, NOW)
+                self.assertEqual(self.state()['failed'],50)
+            self.assertEqual(repair.retry_many(self.db, list(range(1,51)), NOW),50)
+        self.assertEqual(self.state()['pending'],50)
+        self.assertEqual(self.state()['failed'],0)
+
     def test_spot_pagination_survives_restart(self):
         self.seen(1, 1004, market='spot')
         req = Mock(return_value=[row(i) for i in range(2,1002)])

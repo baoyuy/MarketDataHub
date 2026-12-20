@@ -14,6 +14,9 @@ DAY = 86_400_000
 GRACE = 15_000
 REST_PAGE = 1000
 DAILY_PAGE = 10_000
+DAILY_BURST = 4
+BURST_BACKLOG = 50_000
+PAGE_SIZE = 50
 MAX_ID = 2**63-1
 REST_RETRY = (60_000, 300_000)
 DAILY_RETRY = (900_000, 3_600_000, 6*3_600_000, 12*3_600_000, DAY)
@@ -65,6 +68,13 @@ def initialize(db):
         CREATE INDEX IF NOT EXISTS trade_late ON trade_gaps(symbol,market,first_id)
             WHERE state IN ('pending','daily','unavailable');
         CREATE INDEX IF NOT EXISTS trade_recent ON trade_gaps(updated DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS trade_open_recent ON trade_gaps(updated DESC,id DESC) WHERE state!='done';
+        CREATE INDEX IF NOT EXISTS trade_symbols ON trade_gaps(symbol,state);
+        CREATE INDEX IF NOT EXISTS trade_outstanding ON trade_gaps(symbol,state)
+            WHERE state IN ('pending','daily','unavailable');
+        CREATE INDEX IF NOT EXISTS trade_by_state ON trade_gaps(state,updated DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS trade_by_day ON trade_gaps(symbol,market,day,due,id)
+            WHERE state IN ('pending','daily');
     ''')
     with db:
         # A first post-upgrade trade may be the end of an outage. Respect the
@@ -217,8 +227,22 @@ def _advance(db, gap, rows, last, now):
     _save(db, current._replace(attempts=0, due=now, error=''))
 
 
+def _can_burst(db):
+    """Extra historical pages are optional: yield to a busy archive or live reader."""
+    if db.execute('SELECT rows FROM queue_totals WHERE id=1').fetchone()[0] >= BURST_BACKLOG:
+        return False
+    row = db.execute("SELECT payload FROM latest WHERE symbol='' AND name='collector'").fetchone()
+    if not row:
+        return True
+    try:
+        ingest = json.loads(row[0]).get('ingest', {})
+        return not any(ingest.get(key) for key in ('blocked','stalled','waiting'))
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def repair_one(db, root, now, request, stop, *, recent=None):
-    """At most one request/page per invocation. Use a dedicated connection."""
+    """One remote page plus bounded, same-file cache hits. Use a dedicated connection."""
     if db.in_transaction:
         raise RuntimeError('成交核对需要独立空闲连接')
     symbols = storage.watchlist(db, now)
@@ -231,18 +255,39 @@ def repair_one(db, root, now, request, stop, *, recent=None):
                          AND symbol IN ({marks}) ORDER BY due,id LIMIT 1''', (now, *params, *symbols)).fetchone()
     if not row:
         return
-    original = gap = Gap(*row)
+    first = Gap(*row)
+    checksum = _repair_page(db, root, now, request, stop, first)
+    for _ in range(DAILY_BURST-1):
+        if not checksum or (stop and stop.is_set()) or not _can_burst(db):
+            return
+        # Keep recent REST jobs separate. Never hold the SQLite write lock while
+        # scanning an index, or extend the burst beyond this one verified day.
+        row = db.execute('''SELECT * FROM trade_gaps WHERE symbol=? AND market=? AND day=?
+            AND state IN ('pending','daily') AND (state='daily' OR lower_ms<=?) AND due<=?
+            ORDER BY due,id LIMIT 1''', (first.symbol, first.market, first.day, now-2*DAY, now)).fetchone()
+        if not row:
+            return
+        checksum = _repair_page(db, root, now, request, stop, Gap(*row), checksum)
+
+
+def _repair_page(db, root, now, request, stop, original, cached_checksum=None):
+    gap = original
     if gap.state == 'pending' and gap.lower <= now-2*DAY:
         gap = gap._replace(state='daily', attempts=0)
     daily = gap.state == 'daily'
     limit = min(DAILY_PAGE if daily else REST_PAGE, gap.last-gap.cursor+1)
     last = gap.cursor+limit-1
     failed = None
+    checksum = None
     try:
         if daily:
             import official
-            rows = official.load(root, gap.market, gap.symbol, storage.event_day(gap.day*DAY), 'aggTrade',
-                                 start_id=gap.cursor, end_id=last, stop=stop)['rows']
+            kwargs = {'cached_checksum': cached_checksum} if cached_checksum else {}
+            packet = official.load(root, gap.market, gap.symbol, storage.event_day(gap.day*DAY), 'aggTrade',
+                                   start_id=gap.cursor, end_id=last, stop=stop, **kwargs)
+            if packet is None:
+                return  # Not indexed or evicted. Try normally on a subsequent pass.
+            rows, checksum = packet['rows'], packet.get('checksum')
         else:
             endpoint = ((storage.public.BASE, '/fapi/v1/aggTrades') if gap.market == 'futures'
                         else (storage.public.SPOT, '/api/v3/aggTrades'))
@@ -265,13 +310,74 @@ def repair_one(db, root, now, request, stop, *, recent=None):
             _save(db, failed._replace(updated=now))
         else:
             _advance(db, gap, rows, last, now)
+    return None if failed else checksum
 
 
 def retry(db, id, now):
-    if type(id) is not int or not 0 < id <= MAX_ID or not db.execute('''UPDATE trade_gaps SET
-            state='pending', attempts=0, due=?, day=lower_ms/?, updated=?, error=''
-            WHERE id=? AND state='unavailable' ''', (now, DAY, now, id)).rowcount:
-        raise ValueError('只可重试未能核实的成交区段，请刷新后再试')
+    retry_many(db, [id], now)
+
+
+def retry_many(db, ids, now):
+    """All requested IDs must still be unresolved at the instant of the update."""
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= PAGE_SIZE
+            or any(type(k) is not int or not 0 < k <= MAX_ID for k in ids) or len(set(ids)) != len(ids)):
+        raise ValueError('请选择 1–50 个不重复的成交区段。')
+    marks = ','.join('?' for _ in ids)
+    changed = db.execute(f'''UPDATE trade_gaps SET state='pending', attempts=0, due=?,
+            day=lower_ms/?, updated=?, error='' WHERE id IN ({marks}) AND state='unavailable'
+            AND (SELECT count(*) FROM trade_gaps WHERE id IN ({marks}) AND state='unavailable')=?''',
+            (now, DAY, now, *ids, *ids, len(ids))).rowcount
+    if changed != len(ids):
+        raise ValueError('只可重试未能核实的成交区段，请刷新后再试。')
+    return changed
+
+
+def _summary(row, active):
+    gap = Gap(*row)
+    paused = gap.state in ('pending', 'daily') and gap.symbol not in active
+    return dict(id=gap.id, symbol=gap.symbol, market=gap.market, first=gap.first,
+                last=gap.last, next=gap.cursor, state='paused' if paused else gap.state,
+                updated=gap.updated, error=gap.error)
+
+
+def page(db, now, args):
+    """Filter in SQL before limiting; retain access to old failed jobs even after long uptime."""
+    if (not isinstance(args, dict) or set(args)-{'symbol','market','state','offset'}
+            or any(not isinstance(value, str) for value in args.values())):
+        raise ValueError('成交区段查询参数无效。')
+    symbol, market, state = (args.get(k, '') for k in ('symbol', 'market', 'state'))
+    offset = args.get('offset', '0')
+    if ((symbol and not storage.SYMBOL.fullmatch(symbol)) or market not in ('','spot','futures')
+            or state not in ('','open','pending','daily','paused','done','unavailable','legacy')
+            or not re.fullmatch('[0-9]{1,19}', offset) or int(offset) > MAX_ID):
+        raise ValueError('成交区段查询参数无效。')
+    result = dict(trades=[], total=0, offset=int(offset), limit=PAGE_SIZE)
+    if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='trade_gaps'").fetchone():
+        return result
+    active = storage.watchlist(db, now)
+    where, params = [], []
+    for field, value in (('symbol',symbol), ('market',market)):
+        if value:
+            where.append(field+'=?')
+            params.append(value)
+    if state == 'open':
+        where.append("state!='done'")
+    elif state == 'paused':
+        where.append("state IN ('pending','daily')")
+    elif state:
+        where.append('state=?')
+        params.append(state)
+    if state in ('paused','pending','daily'):
+        # SQLite empty IN () is false; NOT IN () includes every paused job.
+        marks = ','.join('?' for _ in active)
+        where.append(('symbol NOT IN ' if state == 'paused' else 'symbol IN ')+f'({marks})')
+        params.extend(active)
+    clause = ' WHERE '+' AND '.join(where) if where else ''
+    result['total'] = db.execute('SELECT count(*) FROM trade_gaps'+clause, params).fetchone()[0]
+    rows = db.execute('SELECT * FROM trade_gaps'+clause+' ORDER BY updated DESC,id DESC LIMIT ? OFFSET ?',
+                      (*params, PAGE_SIZE, result['offset']))
+    result['trades'] = [_summary(row, active) for row in rows]
+    return result
 
 
 def status(db, now):
@@ -288,9 +394,5 @@ def status(db, now):
         elif symbol in active:
             result['pending'] += count
     for row in db.execute('SELECT * FROM trade_gaps ORDER BY updated DESC,id DESC LIMIT 100'):
-        gap = Gap(*row)
-        paused = gap.state in ('pending', 'daily') and gap.symbol not in active
-        result['trades'].append(dict(id=gap.id, symbol=gap.symbol, market=gap.market, first=gap.first,
-                                     last=gap.last, next=gap.cursor, state='paused' if paused else gap.state,
-                                     updated=gap.updated, error=gap.error))
+        result['trades'].append(_summary(row, active))
     return result

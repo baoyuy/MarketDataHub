@@ -11,7 +11,7 @@ window.QualityDesk = (() => {
   const number = n => price(n, 0);
   const known = row => row.expected > 0 && Number.isFinite(row.missing);
   const venue = row => row.name.startsWith('spot_') ? 'spot' : 'futures';
-  let data, dates, busy = false;
+  let data, dates, busy = false, offset = 0, requestId = 0, failures = [], loading = false;
 
   function init() {
     // Static template only. All external labels, observations and errors are text nodes.
@@ -50,15 +50,31 @@ window.QualityDesk = (() => {
         <p class="note">只统计有明确采集范围的时间格。重算使用本地记录，不下载交易所数据。日期按 UTC 划分，更新时间为北京时间。</p>
       </article>
       <article class="panel">
-        <div class="panel-heading"><h2>聚合成交修补</h2><span class="muted">最近 100 条 · 按币种、市场筛选</span></div>
+        <div class="panel-heading"><h2>成交修补与断线记录</h2>
+          <div class="qc-actions"><select id="qc-state" aria-label="筛选修补状态">
+            <option value="open">全部未解决</option><option value="unavailable">未能恢复</option>
+            <option value="pending">等待接口</option><option value="daily">等待日包</option>
+            <option value="paused">暂停关注</option><option value="legacy">旧版待核查</option>
+            <option value="done">已完成</option><option value="">全部修补</option>
+            <option value="failures">历次失败留档</option><option value="links">连接中断与跳号</option>
+          </select><button id="qc-retry-all" disabled>重试本页失败项</button></div></div>
         <div id="qc-trades" class="table-wrap"></div>
+        <div class="qc-actions qc-pager"><span class="muted" id="qc-page" role="status"></span>
+          <button id="qc-prev">上一页</button><button id="qc-next">下一页</button></div>
         <p class="note">进度按已处理的序号区间计算，不代表已补入的成交笔数。序号跳跃不等于实际丢失，无法重建的观测不填零。</p>
+      </article>
+      <article class="panel">
+        <div class="panel-heading"><h2>采集延迟</h2><span class="tag">最近 5 个分钟格 · 毫秒</span></div>
+        <div id="qc-timing" class="table-wrap"></div>
+        <p class="note">按市场和来源合并全部币种，显示均值 / 峰值。接收为交易所事件至本机接收（含时钟偏差），处理为接收至开始处理该批，归档为接收至分片写成。缺时间戳、负值或无样本不计入。</p>
       </article>
       <article class="panel">
         <div class="panel-heading"><h2>官方核对记录</h2><span class="muted">最近 64 条 · 北京时间</span></div>
         <div id="qc-jobs" class="table-wrap"></div>
       </article>`;
-    for (const key of ['symbol', 'market', 'source', 'day']) id(key).onchange = draw;
+    for (const key of ['symbol', 'market', 'state']) id(key).onchange = () => { offset = 0; draw(); };
+    for (const key of ['source', 'day']) id(key).onchange = draw;
+    id('retry-all').onclick = () => { if (failures.length) submit({action:'retry',ids:failures}); };
     id('calendar').onclick = event => {
       const button = event.target.closest('[data-day]');
       if (button) {
@@ -77,7 +93,8 @@ window.QualityDesk = (() => {
   function lock() {
     id('audit').disabled = busy || !id('day').value;
     id('verify').disabled = busy || !data.symbols.includes(id('verify-symbol').value);
-    for (const button of id('trades').querySelectorAll('button')) button.disabled = busy;
+    id('retry-all').disabled = busy || !failures.length;
+    for (const button of id('trades').querySelectorAll('button')) button.disabled = busy || loading;
   }
 
   async function submit(payload) {
@@ -92,7 +109,8 @@ window.QualityDesk = (() => {
       await mutate('/api/quality', { method:'POST', body:JSON.stringify(payload) });
       notice.className = 'up';
       notice.textContent = payload.action === 'verify' ? `${payload.day} · ${payload.symbol} ${venues[payload.market]} 核对已提交，请查看核对记录。`
-        : payload.action === 'audit' ? `${payload.day} 的覆盖重算已提交。` : `成交区段 #${payload.id} 已提交重试。`;
+        : payload.action === 'audit' ? `${payload.day} 的覆盖重算已提交。`
+        : payload.ids ? `已提交 ${payload.ids.length} 段成交重试。` : `成交区段 #${payload.id} 已提交重试。`;
       if (state.view === 'quality') await refresh();
     } catch (error) {
       notice.className = 'down';
@@ -202,7 +220,55 @@ window.QualityDesk = (() => {
       element('span', number(r.missing), r.missing ? 'neutral' : ''),
       progress(known(r) ? r.expected-r.missing : null, r.expected, '覆盖率'), timeText(r.updated)
     ]), '该日暂无符合筛选的巡检记录');
-    table('trades', ['交易对','市场','成交编号区间','核查进度','状态','更新时间','操作'], data.trades.filter(matches).map(r => {
+    const timing = v => v ? `${price(v.mean,1)} / ${number(v.peak)}` : '—';
+    table('timing', ['市场','来源','数据流','接收','处理','归档'], (data.delays || []).filter(r => !market || r.market === market)
+      .map(r => [venues[r.market] || r.market, r.source, r.kind, timing(r.receive), timing(r.process), timing(r.archive)]), '等待采集样本');
+    loadTrades();
+    lock();
+  }
+
+  async function loadTrades() {
+    const key = ++requestId, filter = id('state').value;
+    const view = ['failures','links'].includes(filter) ? filter : 'trades';
+    const query = new URLSearchParams({view, offset});
+    for (const name of ['symbol','market']) if (id(name).value) query.set(name, id(name).value);
+    if (filter && view === 'trades') query.set('state', filter);
+    failures = [];
+    loading = true;
+    lock();
+    id('prev').disabled = id('next').disabled = id('retry-all').disabled = true;
+    id('page').textContent = '加载中…';
+    let page;
+    try {
+      page = await request(`/api/quality?${query}`);
+    } catch {
+      if (key === requestId) {
+        id('page').textContent = '暂时无法读取，请刷新';
+        id('trades').replaceChildren();
+      }
+      return;
+    }
+    if (key !== requestId) return;
+    loading = false;
+    const {trades, total, limit} = page;
+    if (offset && offset >= total) {
+      offset = Math.max(0, Math.floor((total-1)/limit)*limit);
+      return loadTrades();
+    }
+    id('page').textContent = total ? `${offset+1}–${offset+trades.length} / ${number(total)}` : '0 条';
+    id('prev').disabled = !offset;
+    id('next').disabled = offset+limit >= total;
+    id('prev').onclick = () => { offset -= limit; loadTrades(); };
+    id('next').onclick = () => { offset += limit; loadTrades(); };
+    failures = trades.filter(r => r.state === 'unavailable').map(r => r.id);
+    id('retry-all').hidden = view !== 'trades';
+    if (view === 'links') {
+      table('trades', ['交易对','通道','开始','结束','记录'], trades.map(r =>
+        [r.symbol,r.channel,timeText(r.started,true),timeText(r.ended,true),r.reason]), '暂无连接中断记录');
+    } else if (view === 'failures') {
+      table('trades', ['交易对','市场','当时未核实编号','观测起点','观测终点','当时原因'], trades.map(r =>
+        [r.symbol,venues[r.market],`${r.first_id} – ${r.last_id}`,timeText(r.lower_ms,true),timeText(r.upper_ms,true),r.error]), '暂无历史失败记录');
+    } else table('trades', ['交易对','市场','成交编号区间','核查进度','状态','更新时间','操作'], trades.map(r => {
       const retry = element('button','重试');
       retry.dataset.retry = r.id;
       retry.onclick = () => submit({action:'retry', id:r.id});
@@ -227,7 +293,7 @@ window.QualityDesk = (() => {
       group.append(element('dt', label), element('dd', number(value), value ? tone : ''));
       return group;
     }));
-    const symbols = new Set([...data.symbols, ...data.days.map(r => r.symbol), ...data.trades.map(r => r.symbol)]);
+    const symbols = new Set([...data.symbols, ...(data.tradeSymbols || []), ...data.days.map(r => r.symbol), ...data.trades.map(r => r.symbol)]);
     if (id('symbol').value) symbols.add(id('symbol').value);
     options(id('symbol'), [['','全部币种'], ...[...symbols].sort().map(s => [s,s])]);
     options(id('source'), [['','全部数据源'], ...Object.entries(sources)]);

@@ -18,7 +18,47 @@ def initialize(db):
             PRIMARY KEY(symbol,kind)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS stream_watch(
             symbol TEXT PRIMARY KEY, since INTEGER NOT NULL, observed INTEGER NOT NULL) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS flow_samples(
+            source TEXT,market TEXT,kind TEXT,phase TEXT,slot INTEGER,minute INTEGER,
+            samples INTEGER,total INTEGER,peak INTEGER,
+            PRIMARY KEY(source,market,kind,phase,slot)) WITHOUT ROWID;
     ''')
+
+
+def measure(batch, source, market, kind, phase, delay):
+    # Clock reversal is not a zero-latency observation. Never let telemetry
+    # overflow a batch transaction on ancient or invalid archive timestamps.
+    if not 0 <= delay < 10**13:
+        return
+    key = source, market, kind, phase
+    count, total, peak = batch.get(key, (0, 0, 0))
+    batch[key] = count+1, total+delay, max(peak, delay)
+
+
+def record(db, batch, now):
+    # Exactly five bounded minute buckets per source. Aggregate in memory,
+    # publish in the same transaction as the batch, not per market event.
+    minute = now//60000
+    db.executemany('''INSERT INTO flow_samples VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(source,market,kind,phase,slot) DO UPDATE SET
+        samples=excluded.samples+CASE WHEN minute=excluded.minute THEN samples ELSE 0 END,
+        total=excluded.total+CASE WHEN minute=excluded.minute THEN total ELSE 0 END,
+        peak=CASE WHEN minute=excluded.minute THEN max(peak,excluded.peak) ELSE excluded.peak END,
+        minute=excluded.minute''', ((*key, minute%5, minute, *values) for key, values in batch.items()))
+
+
+def delays(db, now):
+    if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='flow_samples'").fetchone():
+        return []
+    minute = now//60000
+    rows = {}
+    for source, market, kind, phase, count, mean, peak in db.execute('''
+            SELECT source,market,kind,phase,sum(samples),round(total(total)/sum(samples),1),max(peak)
+            FROM flow_samples WHERE minute BETWEEN ? AND ? GROUP BY source,market,kind,phase
+            ORDER BY market,source,kind''', (minute-4, minute)):
+        row = rows.setdefault((source, market, kind), dict(source=source, market=market, kind=kind))
+        row[phase] = dict(count=count, mean=mean, peak=peak)
+    return list(rows.values())
 
 
 def status(db, now):

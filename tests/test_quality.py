@@ -178,3 +178,21 @@ class QualityTests(unittest.TestCase):
             collector.stream_event(self.db, dict(symbol=S, kind='aggTrade', data=dict(row, p='1')), T+15)
         self.assertEqual(quality.status(self.db, END)['summary']['pending'], 0)
         self.assertEqual(self.db.execute("SELECT count(*) FROM raw_events WHERE kind='aggTrade_invalid'").fetchone(), (1,))
+
+    def test_old_failures_remain_auditable_after_retry(self):
+        with self.db:
+            for i in range(103):
+                gap = trade_repair._new(S,'futures',3*i+1,3*i+2,T,T+i)
+                trade_repair._save(self.db, gap._replace(state='unavailable' if i < 2 else 'done'))
+        query = lambda **args: quality.query(self.db,END,args)
+        self.assertEqual(query(view='trades',state='open')['total'],2)
+        self.assertEqual(query(view='trades',offset='100')['trades'][-1]['id'],1)
+        with self.db:
+            quality.change(self.db, dict(action='retry',ids=[1,2]),END)
+        quality.initialize(self.db)
+        self.assertEqual(query(view='trades',state='unavailable')['total'],0)
+        self.assertEqual(query(view='failures',symbol=S,market='futures')['total'],2)
+        self.assertEqual(query(view='failures',market='spot')['total'],0)
+        self.assertEqual(query(view='links')['total'],0)
+        with self.assertRaises(ValueError):
+            query(view='failures',offset='-1')

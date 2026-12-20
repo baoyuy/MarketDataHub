@@ -667,8 +667,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     result = workstation.query(db, self.data_dir, args, now)
                 elif path == '/api/alerts' and not args:
                     result = alerts.status(db, now)
-                elif path == '/api/quality' and not args:
-                    result = quality.status(db, now)
+                elif path == '/api/quality':
+                    result = quality.query(db, now, args)
                 elif path == '/api/maintenance' and not args:
                     result = maintenance.status(db, self.data_dir, now)
                 elif path == '/api/research':

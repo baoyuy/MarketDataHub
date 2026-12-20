@@ -35,6 +35,11 @@
 #history .hist-buttons button { padding: 0 12px; height: 32px; background: var(--elevated); border: 1px solid var(--line); font-weight: 550 }
 #history .hist-data .note { padding-top: 0; overflow-wrap: anywhere }
 #history .hist-data .hist-gap { color: var(--down) }
+#history-coverage { margin: 0 var(--pad) 14px; color: var(--muted); font-size: 12px; line-height: 1.6 }
+#history-coverage dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0 0 8px }
+#history-coverage dl div { border-left: 2px solid var(--line); padding-left: 10px; overflow-wrap: anywhere }
+#history-coverage dd { margin: 3px 0 0; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text) }
+#history-coverage dd.hist-gap { color: var(--down) }
 #history .hist-export {
   display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin: 0 var(--pad) 14px; padding: 12px;
   border: 1px solid var(--rule); border-radius: 10px; background: var(--bg); font-size: 12px; color: var(--secondary);
@@ -58,6 +63,7 @@
   #history-form:has(#history-end:disabled) label:has(#history-kind) { grid-column: span 2 }
 }
 @media (max-width: 700px) {
+  #history-coverage dl { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   #history-form, #history-form:has(#history-end:disabled) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
   #history-form:has(#history-end:disabled) label:has(#history-kind) { grid-column: auto }
   #history-form input, #history select { font-size: 13px; padding-inline: 6px }

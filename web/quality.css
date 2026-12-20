@@ -32,7 +32,9 @@
 #qc-form label:last-of-type { grid-column:1/-1 }
 #qc-verify { grid-column:1/-1; color:var(--bg) }
 #quality-center button:disabled { opacity:.55 }
-#qc-audit, #qc-trades button { padding:8px 12px; color:var(--accent); background:var(--tint); font-size:13px }
+#quality-center :is(.qc-actions,#qc-trades) button { padding:8px 12px; color:var(--accent); background:var(--tint); font-size:13px }
+#quality-center .qc-pager { padding:12px var(--pad); justify-content:flex-end; border-block:1px solid var(--rule) }
+#qc-page { margin-right:auto; font-variant-numeric:tabular-nums; font-size:12px }
 #quality-center .table-wrap { max-height:400px; scrollbar-width:thin }
 #quality-center :is(th,td) { padding:12px clamp(10px,1.25vw,20px) }
 #quality-center th { position:sticky; top:0; background:var(--elevated); z-index:1 }

@@ -61,6 +61,73 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(self.page(frame='1m', symbol='ETHUSDT')['rows'], [])
         self.assertEqual(self.page(frame='1m', start=storage.event_day(NOW))['rows'], [])
 
+    def test_whole_day_coverage_counts_both_edges_once_even_in_partial_export(self):
+        with self.db:
+            self.db.execute("INSERT INTO coverage_windows VALUES('ADAUSDT','futures',?,NULL)", (START,))
+            for m in range(720, 780):
+                t = START+m*60000
+                bar = [t, '1', '2', '1', '2', '5', t+59999, '8', 10, '4', '6']
+                self.db.execute("INSERT INTO candles VALUES('ADAUSDT','1m',?,?)", (t, storage.encode(bar)))
+        first = self.page(frame='1m')
+        self.assertEqual(first['gaps'], 0)
+        self.assertEqual(first['coverage'], dict(closed=1440, present=60, gaps=1380, leadingGaps=720,
+            trailingGaps=660, expected=1440, covered=60, missing=1380, unknown=0, afterCutoff=0,
+            windowsLimited=False))
+        with patch.object(history, 'BAR_LIMIT', 2):
+            args = self.batch('2', frame='1m')
+            with patch.object(history, '_coverage', wraps=history._coverage) as summarize:
+                preview = self.page(**args)
+                self.assertEqual(summarize.call_count, 1)
+            self.assertEqual(preview['coverage'], first['coverage'])
+            self.assertFalse(preview['includesAllRows'])
+            self.assertEqual(preview['rows'], 4)
+            after = self.page(frame='1m', cursor=str(preview['next']), until=str(preview['until']))
+            self.assertEqual(after['coverage'], first['coverage'])
+            with self.db:
+                self.db.execute('UPDATE coverage_windows SET end=?', (NOW-60000,))
+            # A revised expected range must invalidate even a byte-identical page's ZIP preview.
+            with self.assertRaisesRegex(ValueError, '重新查询'):
+                self.page(**args, digest=preview['digest'], format='csv')
+
+    def test_coverage_uses_only_whole_known_periods_and_honors_snapshot_cutoff(self):
+        self.bars()
+        with self.db:
+            self.db.executemany("INSERT INTO coverage_windows VALUES('ADAUSDT','futures',?,?)",
+                                [(START+1, START+4*60000-1), (START+5*60000, None)])
+        q = dict(frame='1m', until=str(START+6*60000))
+        result = self.page(**q)['coverage']
+        self.assertEqual(result, dict(closed=6, present=2, gaps=4, leadingGaps=0, trailingGaps=3,
+            expected=3, covered=1, missing=2, unknown=3, afterCutoff=1434, windowsLimited=False))
+        with patch.object(history, 'WINDOW_LIMIT', 1):
+            limited = self.page(**q)['coverage']
+            self.assertTrue(limited['windowsLimited'])
+            self.assertIsNone(limited['missing'])
+        spot = self.page(**q, market='spot')['coverage']
+        self.assertEqual(spot['unknown'], 6)
+        self.assertIsNone(spot['expected'])
+        self.assertIsNone(spot['missing'])
+        with self.db:
+            self.db.execute('DROP TABLE coverage_windows')  # Legacy volume.
+        self.assertEqual(self.page(**q)['coverage'], spot)
+
+    def test_weekly_coverage_selects_monday_opens_and_requires_a_full_known_week(self):
+        monday = START-9*DAY
+        with self.db:
+            self.db.execute("INSERT INTO coverage_windows VALUES('ADAUSDT','futures',?,?)",
+                            (monday, monday+7*DAY))
+        query = dict(frame='1w', start=storage.event_day(monday))
+        empty = self.page(**query)['coverage']
+        self.assertEqual((empty['closed'], empty['expected'], empty['missing']), (1, 1, 1))
+        self.assertIsNone(empty['leadingGaps'])  # All empty: no anchor, no double counting.
+        self.assertIsNone(empty['trailingGaps'])
+        current = self.page(**query, end=TODAY)['coverage']
+        self.assertEqual((current['closed'], current['afterCutoff']), (1, 1))
+        midweek = self.page(frame='1w', start=storage.event_day(monday+DAY))['coverage']
+        self.assertEqual((midweek['closed'], midweek['afterCutoff']), (0, 0))
+        with self.db:
+            self.db.execute('UPDATE coverage_windows SET end=end-1')
+        self.assertIsNone(self.page(**query)['coverage']['missing'])
+
     def test_paging_and_csv_are_scoped_to_same_page(self):
         self.bars()
         with patch.object(history, 'BAR_LIMIT', 2):
@@ -111,6 +178,8 @@ class HistoryTests(unittest.TestCase):
             args = self.batch('2', frame='1m')
             preview = self.page(**args)
             self.assertEqual(preview['rows'], 2)
+            self.assertEqual(preview['coverage']['present'], 3)
+            self.assertFalse(preview['includesAllRows'])
             self.assertEqual(preview['pages'][1]['boundaryGaps'], 1)
             self.assertEqual(preview['next'], START+120000)
             name, mime, data = self.page(**args, digest=preview['digest'], format='csv')
@@ -165,6 +234,7 @@ class HistoryTests(unittest.TestCase):
         with patch.object(history, 'BAR_LIMIT', 2):
             args = self.batch(frame='1m')
             original = self.page(**args)
+            self.assertTrue(original['includesAllRows'])
             with patch.object(history, '_bars', side_effect=revise):
                 self.assertEqual(self.page(**args), original)
             self.assertNotEqual(self.page(**args), original)

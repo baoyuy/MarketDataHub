@@ -151,8 +151,8 @@ def database(path=None, initialize=False):
         stream_quality.initialize(connection)
         import quality
         import trade_repair
-        quality.initialize(connection)
         trade_repair.initialize(connection)
+        quality.initialize(connection)
         archive_metrics.initialize_intake(connection)
         import alerts
         alerts.initialize(connection)

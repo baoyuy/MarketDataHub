@@ -325,3 +325,170 @@ func TestRejectedEditReconnectsWithDesiredList(t *testing.T) {
 		t.Fatal("reconnect did not retain the new subscription")
 	}
 }
+
+// Hold each end of a local socket open until the test decides which messages
+// the exchange sends. No exchange credentials, internet or long timer needed.
+type rotationTest struct {
+	t       *testing.T
+	peers   chan *websocket.Conn
+	updates chan event
+	changes chan subscription
+	both    subscription
+	stop    context.CancelFunc
+}
+
+func rotating(t *testing.T, delay time.Duration) *rotationTest {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	r := &rotationTest{t, make(chan *websocket.Conn, 3), make(chan event, 16), make(chan subscription, 1), subscription{}, cancel}
+	release := make(chan struct{})
+	endpoint := localSocket(t, func(conn *websocket.Conn) {
+		select {
+		case r.peers <- conn:
+		case <-release:
+		}
+		<-release
+	})
+	btc := subscription{endpoint + "?streams=btcusdt@ticker", []string{"BTCUSDT"}}
+	r.both = subscription{btc.endpoint + "/ethusdt@ticker", []string{"BTCUSDT", "ETHUSDT"}}
+	client := &socket{"spot:market", true, time.Minute, r.updates, r.changes, btc}
+	done := make(chan error, 1)
+	go func() { done <- client.feedFor(ctx, delay) }()
+	t.Cleanup(func() {
+		cancel()
+		defer close(release)
+		select {
+		case err := <-done:
+			if err != context.Canceled {
+				t.Errorf("unexpected feed termination: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("feed didn't drain on cancellation")
+		}
+	})
+	r.link(true)
+	return r
+}
+
+func (r *rotationTest) peer() *websocket.Conn {
+	r.t.Helper()
+	select {
+	case conn := <-r.peers:
+		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		return conn
+	case <-time.After(3 * time.Second):
+		r.t.Fatal("missing socket")
+		return nil
+	}
+}
+
+func (r *rotationTest) next() event {
+	r.t.Helper()
+	select {
+	case e := <-r.updates:
+		return e
+	case <-time.After(3 * time.Second):
+		r.t.Fatal("missing event")
+		return event{}
+	}
+}
+
+func (r *rotationTest) link(up bool) {
+	r.t.Helper()
+	e := r.next()
+	if e.Kind != "_link" || !strings.Contains(string(e.Data), fmt.Sprintf(`"up":%t`, up)) {
+		r.t.Fatalf("want link %t, got %s: %s", up, e.Kind, e.Data)
+	}
+}
+
+func (r *rotationTest) acknowledge(conn *websocket.Conn) {
+	r.t.Helper()
+	var command struct {
+		ID     int
+		Method string
+		Params []string
+	}
+	if err := conn.ReadJSON(&command); err != nil || command.Method != "SUBSCRIBE" || strings.Join(command.Params, ",") != "ethusdt@ticker" {
+		r.t.Fatalf("missing subscription: %v %+v", err, command)
+	}
+	conn.WriteJSON(map[string]any{"id": command.ID, "result": nil})
+	r.link(true)
+}
+
+func TestShutdownRotationWhileEditing(t *testing.T) {
+	r := rotating(t, time.Hour)
+	old := r.peer()
+	old.WriteJSON(envelope{"!serverShutdown", json.RawMessage(`{"e":"serverShutdown"}`)})
+	replacement := r.peer()
+	// The handshake has succeeded but the standby has not delivered a quote.
+	quote := envelope{"btcusdt@ticker", json.RawMessage(`{"E":123,"c":"1.23"}`)}
+	old.WriteJSON(quote)
+	if e := r.next(); e.Kind != "spot_ticker" || !bytes.Equal(e.Data, quote.Data) {
+		t.Fatalf("old connection not delivering during probe: %+v", e)
+	}
+	r.changes <- r.both
+	replacement.WriteJSON(quote)
+	replacement.WriteJSON(envelope{"btcusdt@ticker", json.RawMessage(`{"E":123,"c":"1.24"}`)})
+	r.link(true)
+	if e := r.next(); e.Kind != "spot_ticker" || !strings.Contains(string(e.Data), "1.24") {
+		t.Fatalf("duplicate or missing overlapping update: %s", e.Data)
+	}
+	r.acknowledge(replacement)
+	replacement.WriteJSON(quote)
+	if e := r.next(); !bytes.Equal(e.Data, quote.Data) {
+		t.Fatal("repeated same-connection packet incorrectly suppressed")
+	}
+}
+
+func TestStandbyRequiresSubscribedStream(t *testing.T) {
+	sub := subscription{spotMarket + "btcusdt@depth20@1000ms", []string{"BTCUSDT"}}
+	if !sub.expects(event{Symbol: "BTCUSDT", Kind: "spot_depth20"}) ||
+		sub.expects(event{Symbol: "ETHUSDT", Kind: "spot_depth20"}) ||
+		sub.expects(event{Symbol: "BTCUSDT", Kind: "spot_depth"}) {
+		t.Fatal("replacement accepted an unrelated symbol/stream or rejected a default rate")
+	}
+}
+
+func TestScheduledRotationRetriesWithoutDroppingLiveFeed(t *testing.T) {
+	for range 100 {
+		if d := lifetime(); d < 23*time.Hour || d >= 23*time.Hour+30*time.Minute {
+			t.Fatalf("unsafe rotation delay: %v", d)
+		}
+	}
+	r := rotating(t, 20*time.Millisecond)
+	old, failed := r.peer(), r.peer()
+	failed.WriteJSON(map[string]any{"code": 1, "msg": "unavailable"})
+	r.changes <- r.both
+	r.acknowledge(old)
+	old.WriteJSON(envelope{"!serverShutdown", json.RawMessage(`{}`)})
+	next := r.peer()
+	next.WriteJSON(envelope{"ethusdt@ticker", json.RawMessage(`{"E":125}`)})
+	r.link(true)
+	if e := r.next(); e.Symbol != "ETHUSDT" || e.Kind != "spot_ticker" {
+		t.Fatalf("failed to retain desired watchlist or first quote: %+v", e)
+	}
+}
+
+func TestInterruptedRotationMarksDowntime(t *testing.T) {
+	r := rotating(t, 20*time.Millisecond)
+	old, next := r.peer(), r.peer()
+	old.Close()
+	r.link(false)
+	next.WriteJSON(envelope{"btcusdt@ticker", json.RawMessage(`{"E":123}`)})
+	r.link(true)
+	if e := r.next(); e.Kind != "spot_ticker" {
+		t.Fatal(e)
+	}
+}
+
+func TestCancelDuringRotation(t *testing.T) {
+	r := rotating(t, 20*time.Millisecond)
+	old, next := r.peer(), r.peer()
+	r.stop()
+	for _, conn := range []*websocket.Conn{old, next} {
+		_, _, err := conn.ReadMessage()
+		if deadline, ok := err.(interface{ Timeout() bool }); err == nil || (ok && deadline.Timeout()) {
+			t.Fatalf("socket not closed on cancellation: %v", err)
+		}
+	}
+}

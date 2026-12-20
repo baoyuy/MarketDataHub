@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import archive_metrics
+import stream_quality
 from storage import DATA, database, now_ms
 
 
@@ -145,6 +146,11 @@ def _archive_once(db, root, limit):
         relative, size, checksum, profile = _write_part(root, group, grouped)
         parts.append((relative, *group, grouped[0][0], grouped[-1][0], len(grouped), size, checksum, profile))
     created = now_ms()
+    timings = {}
+    for _, _, source, market, _, kind, _, received, key, _ in rows:
+        if source == 'websocket' and kind == 'kline_multi' and key:
+            kind = key.partition(':')[0]
+        stream_quality.measure(timings, source, market, kind, 'archive', created-received)
     with db:
         for *part, profile in parts:
             db.execute('''INSERT INTO archive_parts
@@ -152,6 +158,7 @@ def _archive_once(db, root, limit):
                 VALUES(?,?,?,?,?,?,?,?,?,?)''', (*part, created))
             archive_metrics.record(db, part[0], profile)
             archive_metrics.intake(db, created, part[2], part[3], part[6], part[7], profile)
+        stream_quality.record(db, timings, created)
         removed = db.execute('DELETE FROM raw_events WHERE id BETWEEN ? AND ?', (rows[0][0], rows[-1][0]))
         if removed.rowcount != len(rows):
             raise RuntimeError('归档队列已变化，取消本批登记')

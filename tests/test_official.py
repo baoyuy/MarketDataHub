@@ -136,6 +136,53 @@ class OfficialTests(unittest.TestCase):
         self.assertIsNone(official._cached)
         self.assertTrue(f.closed)
 
+    def test_index_validates_day_once_then_reads_only_the_requested_blocks(self):
+        ids = range(2, 6600, 2)
+        self.setup_file([trade(uid) for uid in ids], trades=True)
+        with patch.object(official, '_parse', wraps=official._parse) as parse:
+            packet = self.load('aggTrade', start_id=0, end_id=3)
+            self.assertEqual(packet['total'], len(ids))
+            self.assertEqual([r['a'] for r in packet['rows']], [2])
+            self.http.getresponse.side_effect = [Response(self.meta)]
+            for first, last, digest in ((2048, 4100, self.digest), (2053, 2053, self.digest),
+                                        (6499, 6800, None), (6599, 7000, self.digest)):
+                packet = self.load('aggTrade', start_id=first, end_id=last, cached_checksum=digest)
+                self.assertEqual([r['a'] for r in packet['rows']], [i for i in ids if first <= i <= last])
+                self.assertEqual(packet['total'], len(ids))
+            self.assertIsNone(self.load('aggTrade', start_id=10, end_id=10, cached_checksum='0'*64))
+            self.assertIsNone(self.load('aggTrade', 'spot', start_id=10, end_id=10, cached_checksum=self.digest))
+            self.assertEqual(parse.call_count, 1)
+        self.assertEqual(self.http.request.call_count, 3)
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_small_index_budget_keeps_verified_zip_and_never_serves_partial_index(self):
+        self.setup_file([trade(i) for i in range(1, 1281)], trades=True)
+        with patch.object(official, 'MAX_INDEX', 1):
+            self.assertEqual(self.load('aggTrade', start_id=1280, end_id=1280)['total'], 1280)
+            self.assertIsNone(self.load('aggTrade', start_id=1, end_id=1, cached_checksum=self.digest))
+            self.http.getresponse.side_effect = [Response(self.meta)]
+            self.assertEqual(self.load('aggTrade', start_id=33, end_id=33)['rows'][0]['a'], 33)
+        self.assertEqual(self.http.request.call_count, 3)
+
+    def test_corrupt_trailer_or_stop_discards_all_earlier_blocks(self):
+        lines = [trade(i) for i in range(1, 1200)]
+        self.setup_file(lines + [trade(1200,T-1)], trades=True)
+        with self.assertRaises(ValueError):
+            self.load('aggTrade', start_id=1, end_id=2)
+        self.assertIsNone(official._cached)
+        self.setup_file(lines, trades=True)
+        stop = threading.Event()
+        original = official._TradeIndex.flush
+
+        def cancel(index):
+            original(index)
+            stop.set()
+
+        with patch.object(official._TradeIndex, 'flush', cancel), self.assertRaises(InterruptedError):
+            self.load('aggTrade', start_id=1, end_id=2, stop=stop)
+        self.assertIsNone(official._cached)
+        self.assertFalse(list(self.root.iterdir()))
+
     def test_malformed_trades_anywhere_in_file_are_not_silently_accepted(self):
         for line in [trade(1),trade(2,T-1),trade(2,T+86400000),trade(2).replace('False','1'),
                      trade(2).replace('2.000','0'),trade(2).replace('103,','99,'),trade(2)+',true']:

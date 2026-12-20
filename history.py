@@ -20,6 +20,7 @@ READ_BUDGET = 24 * 1024**2
 EVENT_BUDGET = 2 * 1024**2
 BUNDLE_LIMIT = 8
 BUNDLE_BUDGET = 24 * 1024**2
+WINDOW_LIMIT = 4096
 BAR_FIELDS = ('openMs', 'open', 'high', 'low', 'close', 'volume', 'closeMs', 'quoteVolume',
               'trades', 'takerBuyVolume', 'takerBuyQuoteVolume')
 INTEGER_FIELDS = ('openMs', 'closeMs', 'trades')
@@ -58,6 +59,68 @@ def _options(db, day):
                 if market in kinds:
                     kinds[market].append(kind)
     return dict(symbols=sorted(s for s in symbols if MARKET_SYMBOL.fullmatch(s)), kinds=kinds)
+
+
+def _windows(db, symbol, market, frame, first, stop, width):
+    """Disjoint ranges of whole observed candles, including Monday-aligned weeks."""
+    if first >= stop or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='coverage_windows'").fetchone():
+        return [], False
+    windows = []
+    for a, b in db.execute('''SELECT start,end FROM coverage_windows WHERE symbol=? AND market=?
+            AND start<? ORDER BY start DESC LIMIT ?''', (symbol, market, stop, WINDOW_LIMIT+1)):
+        if b is None or b > first:
+            windows.append((a, b))
+        if a <= first:  # Observation periods are sequential, with at most one open window.
+            break
+    if len(windows) > WINDOW_LIMIT:
+        return [], True  # Never certify a truncated subset of the observation history.
+    ranges = []
+    for a, b in reversed(windows):
+        left = max(first, frame_start(frame, a+width-1))
+        right = stop if b is None else min(stop, frame_start(frame, b))
+        if left >= right:
+            continue
+        if ranges and left <= ranges[-1][1]:
+            ranges[-1] = (ranges[-1][0], max(right, ranges[-1][1]))
+        else:
+            ranges.append((left, right))
+    return ranges, False
+
+
+def _coverage(db, symbol, market, frame, key, start, end, until):
+    """Whole query, not just the returned batch. Empty slots need not be missed data."""
+    width = WIDTH[frame]
+    first = frame_start(frame, start+width-1)
+    closed = len(range(first, until, width))
+    # Query dates select *opens*. A week opening on the final day can close later.
+    stop = first+closed*width
+    ranges, limited = _windows(db, symbol, market, frame, first, stop, width)
+    present = expected = covered = 0
+    head = tail = None
+    cursor = first
+    # Scan each key at most once, in disjoint primary-key ranges. No payloads,
+    # per-minute Python objects or large joins, even for 366 days at 1m.
+    for left, right in ranges+[(stop, stop)]:
+        expected += (right-left)//width
+        for a, b, observed in ((cursor, left, False), (left, right, True)):
+            if a >= b:
+                continue
+            count, lo, hi = db.execute('''SELECT count(*),min(opened),max(opened) FROM candles
+                WHERE symbol=? AND frame=? AND opened>=? AND opened<? AND (opened-?) % ?=0''',
+                (symbol, key, a, b, first, width)).fetchone()
+            if count:
+                if head is None:
+                    head = (lo-first)//width
+                tail = (stop-hi)//width-1
+                present += count
+                if observed:
+                    covered += count
+        cursor = right
+    return dict(closed=closed, present=present, gaps=closed-present, leadingGaps=head, trailingGaps=tail,
+                expected=expected or None, covered=covered if expected else None,
+                missing=expected-covered if expected else None, unknown=closed-expected,
+                afterCutoff=len(range(first, end, width))-closed, windowsLimited=limited)
 
 
 def _bars(db, symbol, frame, start, cursor, until, keep):
@@ -203,10 +266,10 @@ def _bundle(db, data, params, now):
     manifest = dict(pages=parts, rows=0)
     with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as bundle:
         for index in range(limit):
-            page = _page(db, data, args, now, keep=True)
+            page = _page(db, data, args, now, keep=True, summarize=index == 0)
             if index == 0:
                 manifest.update({key: page[key] for key in ('symbol', 'market', 'source', 'frame', 'kind',
-                                'start', 'end', 'cursor', 'until') if key in page})
+                                'start', 'end', 'cursor', 'until', 'coverage') if key in page})
                 args.pop('snapshot')
                 args['until'] = str(page['until'])
             part = dict(cursor=page['cursor'], next=page['next'], rows=len(page['rows']), snapshot=page['snapshot'])
@@ -230,6 +293,8 @@ def _bundle(db, data, params, now):
                 raise ValueError('分页未推进，请重新查询。')
             args['cursor'] = str(part['next'])
         _release(db)
+        if 'coverage' in manifest:
+            manifest['includesAllRows'] = manifest['cursor'] == 0 and manifest['next'] is None
         encoded = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
         manifest['digest'] = hashlib.sha256(encoded).hexdigest()
         if fmt == 'json':
@@ -259,7 +324,7 @@ def query(db, data, params, now):
     return _page(db, data, params, now)
 
 
-def _page(db, data, params, now, *, keep=False):
+def _page(db, data, params, now, *, keep=False, summarize=True):
     first = params.get('start', event_day(now))
     last = params.get('end', first)
     start, end = _midnight(first), _midnight(last)+DAY
@@ -285,6 +350,8 @@ def _page(db, data, params, now, *, keep=False):
             raise ValueError('不支持该 K 线周期。')
         key = 'spot_'+frame if market == 'spot' else frame
         until = min(end, until if until is not None else end, frame_start(frame, now))
+        if summarize and fmt == 'json':
+            page['coverage'] = _coverage(db, symbol, market, frame, key, start, end, until)
         rows, more, anchor = _bars(db, symbol, key, start, cursor, until, keep)
         gaps = sum(max(0, (b['openMs']-a['openMs'])//WIDTH[frame]-1) for a, b in zip(rows, rows[1:]))
         boundary = max(0, (rows[0]['openMs']-cursor)//WIDTH[frame]-1) if rows and anchor else 0

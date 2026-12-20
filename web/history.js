@@ -54,6 +54,7 @@ window.HistoryDesk = (() => {
           <div class="hist-buttons"><button id="history-csv" type="button">CSV ↓</button><button id="history-parquet" type="button">Parquet ↓</button></div>
         </div>
         <p class="note" id="history-message"></p>
+        <section id="history-coverage" aria-label="整个查询区间的 K 线覆盖" hidden></section>
         <div class="hist-export">
           <label>从本批起<select id="history-limit" aria-label="批量导出上限">${[1,2,4,8].map(n => `<option value="${n}">最多 ${n} 批</option>`).join('')}</select></label>
           <div class="hist-buttons"><button id="history-batch-csv" type="button">批量 CSV ↓</button><button id="history-batch-parquet" type="button">批量 Parquet ↓</button></div>
@@ -270,7 +271,8 @@ window.HistoryDesk = (() => {
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
       if (batch) {
         const more = preview.next != null;
-        get('bundle').textContent = `本卷 ${preview.pages.length} 批 · ${preview.rows} 条 · ${more ? '还有后续' : '已到查询末尾'}`;
+        const scope = preview.includesAllRows === false ? ' · 仅含部分记录，清单覆盖统计为整个查询区间' : '';
+        get('bundle').textContent = `本卷 ${preview.pages.length} 批 · ${preview.rows} 条 · ${more ? '还有后续' : '已到查询末尾'}${scope}`;
         get('continue').hidden = !more;
         if (more) get('continue').onclick = () => load(preview.next, trail(preview.pages.map(p => p.cursor)),
           preview.until, batchNumber+preview.pages.length);
@@ -286,6 +288,29 @@ window.HistoryDesk = (() => {
         busy(false);
       }
     }
+  }
+
+  function coverage(summary) {
+    const root = get('coverage');
+    root.hidden = !summary;
+    if (!summary) return;
+    const fmt = n => n == null ? '—' : n.toLocaleString();
+    const counts = element('dl');
+    for (const [label, value, alert] of [
+      ['全区间 · 实有 / 已收盘格', `${fmt(summary.present)} / ${fmt(summary.closed)}`],
+      ['区间空缺 · 首 / 尾', summary.present ? `${fmt(summary.leadingGaps)} / ${fmt(summary.trailingGaps)}`
+        : summary.closed ? '整段无记录' : '—'],
+      ['已知实采 / 应采', `${fmt(summary.covered)} / ${fmt(summary.expected)}`],
+      ['应采缺失', fmt(summary.missing), summary.missing > 0]
+    ]) {
+      const item = element('div');
+      item.append(element('dt', label), element('dd', value, alert ? 'hist-gap' : ''));
+      counts.append(item);
+    }
+    const details = [`无记录 ${fmt(summary.gaps)} 格`, `观测依据不足 ${fmt(summary.unknown)} 格`];
+    if (summary.afterCutoff) details.push(`未收盘或在快照之后 ${fmt(summary.afterCutoff)} 格`);
+    if (summary.windowsLimited) details.push('关注变动过多，请缩短日期范围');
+    root.replaceChildren(counts, element('p', `${details.join(' · ')}。只对已知关注且交易中的完整周期判定缺失；统计跨全部批次。`));
   }
 
   function render(resume) {
@@ -304,6 +329,7 @@ window.HistoryDesk = (() => {
     const boundary = page.boundaryGaps ? ` · 跨批缺 ${page.boundaryGaps} 根 K 线` : '';
     get('message').textContent = `${title} · 明细为北京时间 · ${note}${boundary}`;
     get('message').classList.toggle('hist-gap', Boolean(page.gaps || page.boundaryGaps));
+    coverage(page.coverage);
     get('scope').textContent = `${title} · 第 ${batchNumber} 批${boundary}`;
     get('lines').hidden = get('table').hidden = !count;
     const head = element('tr');

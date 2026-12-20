@@ -12,6 +12,7 @@ import threading
 import time
 import zipfile
 import zlib
+from bisect import bisect_left
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -26,6 +27,8 @@ HOST = 'data.binance.vision'
 MAX_DOWNLOAD = 512 * 1024**2
 MAX_CSV = 2 * 1024**3
 MAX_TRADES = 25_000_000
+INDEX_ROWS = 1024
+MAX_INDEX = 512 * 1024**2
 MAX_ID = 2**63-1
 RESERVE = 1024**3
 NUMBER = re.compile(r'[0-9]{1,24}(?:\.[0-9]{1,24})?')
@@ -85,37 +88,73 @@ def _clear():
 
 
 @contextmanager
-def _file(root, path, checksum, keep, stop):
-    # Reuse just one verified aggregate-trade ZIP across nearby gap ranges.
-    # TemporaryFile is unlinked on Linux: no growing cache or stale ZIP on restart.
-    global _cached
-    key = root, path, checksum
+def _locked(stop):
     while not _lock.acquire(timeout=.25):
         _check(stop)
     try:
         _check(stop)
-        if keep and _cached:
-            if _cached[0] == key:
-                try:
-                    yield _cached[1]
-                except (OSError, ValueError):
-                    # A read or ZIP CRC failure must not poison subsequent retries.
-                    _clear()
-                    raise
-                return
-            _clear()
-        f = tempfile.TemporaryFile(dir=root)
-        try:
-            if _download(path, f, MAX_DOWNLOAD, stop, root) != checksum:
-                raise ValueError('日包 SHA-256 校验失败')
-            yield f
-            if keep:
-                _cached = (key, f)
-        finally:
-            if not _cached or f is not _cached[1]:
-                f.close()
+        yield
     finally:
         _lock.release()
+
+
+class _TradeIndex:
+    """One anonymous file of independently checked blocks; no persistent cache to trust on restart."""
+
+    def __init__(self, root):
+        self.root = root
+        self.file = tempfile.TemporaryFile(dir=root)
+        self.ends, self.blocks = [], []
+        self.buffer = bytearray()
+        self.total = 0
+
+    def add(self, uid, line):
+        if self.file.closed:
+            return
+        self.total += 1
+        self.buffer.extend(line)
+        self.end = uid
+        if self.total % INDEX_ROWS == 0:
+            self.flush()
+
+    def flush(self):
+        if not self.buffer:
+            return
+        packed = len(self.buffer) > 4096
+        data = zlib.compress(self.buffer, 1) if packed else bytes(self.buffer)
+        self.buffer.clear()
+        offset = self.file.tell()
+        if offset+len(data) > MAX_INDEX or shutil.disk_usage(self.root).free < RESERVE+len(data):
+            # Fall back to the original single ZIP, not a partially indexed day.
+            self.file.close()
+            return
+        self.file.write(data)
+        self.ends.append(self.end)
+        self.blocks.append((offset, len(data), packed, hashlib.sha256(data).digest()))
+
+    def select(self, first, last, scale, spot, stop):
+        rows = []
+        for i in range(bisect_left(self.ends, first), len(self.blocks)):
+            _check(stop)
+            offset, size, packed, digest = self.blocks[i]
+            self.file.seek(offset)
+            data = self.file.read(size)
+            if len(data) != size or hashlib.sha256(data).digest() != digest:
+                raise ValueError('日包 ZIP 索引分块校验失败')
+            # Only verified blocks enter the decoder. Each is bounded by INDEX_ROWS × 1024 bytes.
+            if packed:
+                data = zlib.decompress(data)
+            for line in data.split(b'\n'):
+                if not line:
+                    continue
+                uid = int(line.partition(b',')[0])
+                if uid > last:
+                    return rows
+                if uid >= first:
+                    rows.append(_trade(line.rstrip(b'\r').decode('ascii').split(','), scale, spot)[0])
+            if self.ends[i] >= last:
+                break
+        return rows
 
 
 def _integer(value):
@@ -158,7 +197,7 @@ def _trade(fields, scale, spot):
     return result, t
 
 
-def _rows(stream, begin, scale, spot, trades, first, last, stop):
+def _rows(stream, begin, scale, spot, trades, first, last, stop, indexer=None):
     previous, stamp, total, rows = -1, -1, 0, []
     limit = MAX_TRADES if trades else 1440
     for index in range(limit+2):  # allow for one header, then require EOF
@@ -189,6 +228,8 @@ def _rows(stream, begin, scale, spot, trades, first, last, stop):
             rows.append(row)
         if not begin <= t < begin+DAY or uid <= previous or raw_time < stamp:
             raise ValueError('日包日期或记录顺序异常')
+        if indexer is not None:
+            indexer.add(uid, line)
         previous, stamp = uid, raw_time
     if not total:
         raise ValueError('日包没有可核验记录')
@@ -219,8 +260,52 @@ def _parse(f, name, *args):
         raise ValueError('日包 ZIP 校验失败') from exc
 
 
-def load(root, market, symbol, day, kind, *, start_id=None, end_id=None, stop=None):
-    """One complete UTC minute file or an inclusive range of aggregate trade IDs."""
+def _read(root, path, checksum, filename, args, cached_only):
+    """Publish a new index only after SHA-256, ZIP CRC, and every CSV row have passed."""
+    global _cached
+    _, scale, spot, trades, first, last, stop = args
+    key = root, path, checksum
+    with _locked(stop):
+        if trades and _cached and _cached[0] == key:
+            _, existing, indexer = _cached
+            try:
+                if indexer is not None:
+                    return indexer.select(first, last, scale, spot, stop), indexer.total
+                if not cached_only:
+                    return _parse(existing, filename, *args)
+            except (OSError, ValueError):
+                _clear()
+                raise
+        if cached_only:
+            return None
+        if trades:
+            _clear()
+        indexer = None
+        f = tempfile.TemporaryFile(dir=root)
+        try:
+            if _download(path, f, MAX_DOWNLOAD, stop, root) != checksum:
+                raise ValueError('日包 SHA-256 校验失败')
+            if trades:
+                indexer = _TradeIndex(root)
+            result = _parse(f, filename, *args, indexer)
+            _check(stop)
+            if trades:
+                indexer.flush()
+                if indexer.file.closed:
+                    _cached = (key, f, None)
+                else:
+                    indexer.file.flush()
+                    _cached = (key, indexer.file, indexer)
+            return result
+        finally:
+            if not _cached or f is not _cached[1]:
+                f.close()
+            if indexer is not None and (not _cached or indexer is not _cached[2]):
+                indexer.file.close()
+
+
+def load(root, market, symbol, day, kind, *, start_id=None, end_id=None, stop=None, cached_checksum=None):
+    """With cached_checksum, only serve a verified trade index from the same burst; never download."""
     trades, spot = kind == 'aggTrade', market == 'spot'
     if (market not in ('spot', 'futures') or not isinstance(symbol, str) or not SYMBOL.fullmatch(symbol)
             or kind not in ('1m', 'aggTrade') or not isinstance(day, str)
@@ -240,13 +325,18 @@ def load(root, market, symbol, day, kind, *, start_id=None, end_id=None, stop=No
     name = f'{symbol}-{"aggTrades" if trades else "1m"}-{day}'
     group = f'aggTrades/{symbol}' if trades else f'klines/{symbol}/1m'
     path = f'/data/{"spot" if spot else "futures/um"}/daily/{group}/{name}.zip'
-    metadata = io.BytesIO()
-    _download(path+'.CHECKSUM', metadata, 1024, stop)
-    match = re.fullmatch(r'([0-9a-fA-F]{64})[ \t]+\*?'+re.escape(name+'.zip'), metadata.getvalue().decode('ascii').strip())
-    if not match:
-        raise ValueError('日包 CHECKSUM 文件异常')
-    checksum = match[1].lower()
-    with _file(Path(root), path, checksum, trades, stop) as f:
-        rows, total = _parse(f, name+'.csv', begin, scale, spot, trades, start_id, end_id, stop)
-        _check(stop)
+    checksum = cached_checksum
+    if checksum is None:
+        metadata = io.BytesIO()
+        _download(path+'.CHECKSUM', metadata, 1024, stop)
+        match = re.fullmatch(r'([0-9a-fA-F]{64})[ \t]+\*?'+re.escape(name+'.zip'), metadata.getvalue().decode('ascii').strip())
+        if not match:
+            raise ValueError('日包 CHECKSUM 文件异常')
+        checksum = match[1].lower()
+    args = begin, scale, spot, trades, start_id, end_id, stop
+    result = _read(Path(root), path, checksum, name+'.csv', args, cached_checksum is not None)
+    if result is None:
+        return None
+    rows, total = result
+    _check(stop)
     return dict(checksum=checksum, rows=rows, total=total)

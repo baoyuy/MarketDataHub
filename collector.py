@@ -71,7 +71,7 @@ def event_identity(kind, row):
     return row.get('E', row.get('T'))
 
 
-def stream_event(db, event, now):
+def stream_event(db, event, now, timings=None):
     if event['kind'] == '_link':
         stream_quality.link(db, event['data'], now)
         return
@@ -100,6 +100,10 @@ def stream_event(db, event, now):
         queue_event(db, 'websocket', market, symbol, 'aggTrade_invalid', timestamp, received, row)
         return
     inserted = queue_event(db, 'websocket', market, symbol, partition, timestamp, received, row, event_identity(kind, row))
+    if inserted and timings is not None:
+        if 'E' in row or 'T' in row:
+            stream_quality.measure(timings, 'websocket', market, plain, 'receive', received-timestamp)
+        stream_quality.measure(timings, 'websocket', market, plain, 'process', now-received)
     if plain == 'aggTrade':
         trade_repair.observe(db, symbol, market, row.get('a'), row.get('T'))
     if now-min(timestamp, quote_time) >= 30000:
@@ -184,12 +188,14 @@ def consume_batch(db, line, read_at):
     # The caller owns the transaction, including its durable batch acknowledgement.
     now = now_ms()
     payload = json.loads(line)
+    timings = {}
     for item in payload.values() if isinstance(payload, dict) else payload:
         try:
             item.setdefault('received', read_at)
-            stream_event(db, item, now)
+            stream_event(db, item, now, timings)
         except (IndexError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
             logging.warning('invalid websocket item: %s', error)
+    stream_quality.record(db, timings, now)
 
 
 def stop_stream(db, process, spool=None):

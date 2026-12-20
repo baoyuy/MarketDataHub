@@ -31,6 +31,26 @@ class StreamQualityTests(unittest.TestCase):
     def status(self):
         return stream_quality.status(self.db, NOW)
 
+    def test_timing_windows_skip_missing_clocks_and_expire(self):
+        messages = [dict(trade(NOW-100-i*10, i),received=NOW-50) for i in (1,2)]
+        messages.append(dict(symbol=BTC,kind='spot_bookTicker',received=NOW-30,
+                             data=dict(b='1',a='2',B='3',A='4',u=1)))
+        with self.db, patch.object(collector, 'now_ms', return_value=NOW):
+            collector.consume_batch(self.db, json.dumps(messages), NOW)
+        a,b = stream_quality.delays(self.db, NOW)
+        self.assertEqual(a['receive'],dict(count=2,mean=65,peak=70))
+        self.assertEqual(a['process']['mean'],50)
+        self.assertEqual(b['process']['mean'],30)
+        self.assertNotIn('receive',b)
+        self.assertFalse(stream_quality.delays(self.db, NOW+300000))
+        with self.db:
+            batch = {}
+            stream_quality.measure(batch,'websocket','spot','depth20','receive',-1)
+            stream_quality.measure(batch,'websocket','futures','aggTrade','process',7)
+            stream_quality.record(self.db,batch,NOW+300000)
+        row, = stream_quality.delays(self.db,NOW+300000)
+        self.assertEqual(row['process'],dict(count=1,mean=7,peak=7))
+
     def test_pre_upgrade_database(self):
         old = sqlite3.connect(':memory:')
         self.addCleanup(old.close)

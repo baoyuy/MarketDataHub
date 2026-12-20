@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 
 import official
 import storage
+import stream_quality
 import trade_repair
 from storage import DAY, DERIVATIVES, MINUTE, encode, event_day, now_ms
 
@@ -28,7 +29,24 @@ def initialize(db):
         CREATE UNIQUE INDEX IF NOT EXISTS official_active ON official_jobs(day,market,symbol)
             WHERE state IN ('pending','running');
         CREATE INDEX IF NOT EXISTS official_recent ON official_jobs(updated DESC,id DESC);
+        CREATE TABLE IF NOT EXISTS failed_ranges(
+            id INTEGER PRIMARY KEY, gap INTEGER, symbol TEXT, market TEXT,
+            first_id INTEGER, last_id INTEGER, lower_ms INTEGER, upper_ms INTEGER, updated INTEGER, error TEXT);
+        CREATE TRIGGER IF NOT EXISTS gap_failure_insert AFTER INSERT ON trade_gaps
+            WHEN NEW.state='unavailable' BEGIN
+            INSERT INTO failed_ranges VALUES(NULL,NEW.id,NEW.symbol,NEW.market,NEW.cursor,NEW.last_id,
+                                             NEW.lower_ms,NEW.upper_ms,NEW.updated,NEW.error);
+        END;
+        CREATE TRIGGER IF NOT EXISTS gap_failure_update AFTER UPDATE OF state ON trade_gaps
+            WHEN NEW.state='unavailable' AND OLD.state<>'unavailable' BEGIN
+            INSERT INTO failed_ranges VALUES(NULL,NEW.id,NEW.symbol,NEW.market,NEW.cursor,NEW.last_id,
+                                             NEW.lower_ms,NEW.upper_ms,NEW.updated,NEW.error);
+        END;
     ''')
+    with db:
+        if db.execute("INSERT OR IGNORE INTO settings VALUES('failed_ranges_seeded',1)").rowcount:
+            db.execute('''INSERT INTO failed_ranges SELECT NULL,id,symbol,market,cursor,last_id,
+                lower_ms,upper_ms,updated,error FROM trade_gaps WHERE state='unavailable' ORDER BY updated,id''')
 
 
 def windows(db, symbols, now):
@@ -116,6 +134,9 @@ def change(db, args, now):
         raise ValueError('核对请求无效。')
     if args.get('action') == 'retry' and set(args) == {'action','id'}:
         trade_repair.retry(db, args['id'], now)
+        return {'ok': True}
+    if args.get('action') == 'retry' and set(args) == {'action','ids'}:
+        trade_repair.retry_many(db, args['ids'], now)
         return {'ok': True}
     day = args.get('day')
     if (not isinstance(day, str) or len(day) != 10 or not event_day(now-30*DAY) <= day < event_day(now)
@@ -209,6 +230,37 @@ def run(stop, request, recent=False):
             stop.wait(10)
 
 
+def query(db, now, args):
+    if not args:
+        return status(db, now)
+    view = args.get('view')
+    if view == 'trades':
+        return trade_repair.page(db, now, {k:v for k,v in args.items() if k!='view'})
+    if view not in ('failures', 'links') or set(args)-{'view','offset','symbol','market'}:
+        raise ValueError
+    symbol, market, offset = args.get('symbol'), args.get('market'), args.get('offset', '0')
+    if ((symbol is not None and not storage.SYMBOL.fullmatch(symbol)) or market not in (None,'spot','futures')
+            or not offset.isascii() or not offset.isdecimal() or len(offset)>12):
+        raise ValueError
+    links = view == 'links'
+    table = 'stream_interruptions' if links else 'failed_ranges'
+    offset = int(offset)
+    result = dict(trades=[], total=0, offset=offset, limit=50)
+    if db is None or not db.execute('SELECT 1 FROM sqlite_master WHERE name=?',(table,)).fetchone():
+        return result
+    where, params = ' WHERE 1', []
+    if symbol:
+        where += ' AND symbol=?'
+        params.append(symbol)
+    if market:
+        where += ' AND channel LIKE ?' if links else ' AND market=?'
+        params.append(market+':%' if links else market)
+    result['total'] = db.execute('SELECT count(*) FROM '+table+where, params).fetchone()[0]
+    cursor = db.execute('SELECT * FROM '+table+where+' ORDER BY id DESC LIMIT 50 OFFSET ?', (*params,offset))
+    result['trades'] = [dict(zip((d[0] for d in cursor.description), row)) for row in cursor]
+    return result
+
+
 def status(db, now):
     result = trade_repair.status(db, now)
     rows, jobs = [], []
@@ -221,5 +273,7 @@ def status(db, now):
         jobs = [dict(id=i, symbol=s, market=m, day=d, state=state, updated=t, checked=n, inserted=k,
                      different=diff, error=e, checksum=checksum) for i,s,m,d,state,t,n,k,diff,e,checksum in
                 db.execute('SELECT * FROM official_jobs ORDER BY id DESC LIMIT 64')]
-    return dict(today=event_day(now), days=rows, jobs=jobs, symbols=symbols, trades=result.pop('trades'),
-                summary=dict(result, missing=sum(r['missing'] or 0 for r in rows)))
+    historical = [s for s, in db.execute('SELECT DISTINCT symbol FROM trade_gaps')] if db is not None and db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='trade_gaps'").fetchone() else []
+    return dict(today=event_day(now), days=rows, jobs=jobs, symbols=symbols, tradeSymbols=historical, trades=result.pop('trades'),
+                delays=stream_quality.delays(db, now), summary=dict(result, missing=sum(r['missing'] or 0 for r in rows)))

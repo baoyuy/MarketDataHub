@@ -912,13 +912,16 @@ test('quality center: actual audit, manual queue, dates, mobile and guest restri
   assert.equal((await guest.get('/api/quality')).status(),401);
   await execFileAsync('python3',['-B','-c',`
 from pathlib import Path
-import storage,quality,sys
+import storage,quality,sys,trade_repair
 db=storage.database(Path(sys.argv[1])/'market.sqlite3',initialize=True)
 now=storage.now_ms()
 t=(now//storage.DAY-1)*storage.DAY
 with db:
     storage.put(db,'BTCUSDT','exchangeInfo',t,[dict(status='TRADING')])
     quality.windows(db,['BTCUSDT'],t)
+    for i in range(103):
+        gap=trade_repair._new('BTCUSDT','futures',i*3+1,i*3+2,t,t+i)
+        trade_repair._save(db,gap._replace(state='unavailable' if i < 2 else 'done'))
 quality.audit(db,storage.event_day(t),now)
 db.close()
 `,directory]);
@@ -928,6 +931,15 @@ db.close()
   await page.locator('#qc-symbol').selectOption('BTCUSDT');
   assert.match(await page.locator('#qc-coverage').textContent(),/1,440/);
   assert.match(await page.locator('#qc-coverage').textContent(),/无依据/);
+  await page.locator('#qc-trades [data-retry="1"]').waitFor();
+  await page.locator('#qc-state').selectOption('done');
+  await page.locator('#qc-next').click();
+  await page.getByText('51–100 / 101',{exact:true}).waitFor();
+  await page.locator('#qc-state').selectOption('unavailable');
+  await page.locator('#qc-retry-all').click();
+  await page.getByText(/已提交 2 段成交重试/).waitFor();
+  await page.locator('#qc-state').selectOption('failures');
+  await page.locator('#qc-trades').getByText('当时原因').waitFor();
   await page.locator('#qc-verify').click();
   await page.getByText('待处理',{exact:true}).waitFor();
   assert.equal(await page.locator('#qc-symbol').inputValue(),'BTCUSDT');
