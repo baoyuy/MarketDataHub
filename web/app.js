@@ -593,7 +593,9 @@ function receiveCandles(payload, streamed = false) {
   renderCandles();
 }
 
-const independentPages = ['system', 'history', 'radar', 'alerts', 'quality', 'warehouse'];
+const quantViews = ['factors', 'matrix', 'portfolio', 'daily'];
+const dataViews = ['history', 'warehouse', 'quality'];
+const independentPages = ['system', 'radar', 'alerts', ...dataViews, ...quantViews];
 const pages = ['market', 'forecasts', 'lab', 'workstation', ...independentPages];
 
 function view() {
@@ -602,6 +604,9 @@ function view() {
 }
 
 function navigate() {
+  if (['factors','matrix'].includes(state.view)) Studio.close();
+  if (state.view === 'portfolio') PortfolioDesk.close();
+  if (state.view === 'daily') DailyDesk.close();
   if (state.view === 'history') HistoryDesk.close();
   if (state.view === 'warehouse') Warehouse.close();
   if (state.view === 'workstation') Workstation.close();
@@ -615,8 +620,9 @@ function navigate() {
     if (byId('chart-panel').classList.contains('expanded')) expand();
   }
   const inDesk = studies.includes(state.view);
-  for (const anchor of document.querySelectorAll('nav a, .studies a, #forecast-nav a')) {
-    const parent = state.view === 'lab' && anchor.hash === '#forecasts' && anchor.closest('nav');
+  for (const anchor of document.querySelectorAll('nav a, .studies a, #forecast-nav a, .workspace-links a')) {
+    const parent = anchor.closest('nav') && ((state.view === 'lab' && anchor.hash === '#forecasts') ||
+      (quantViews.includes(state.view) && anchor.hash === '#factors') || (dataViews.includes(state.view) && anchor.hash === '#history'));
     if (parent || anchor.hash === `#${state.view}` || (anchor.hasAttribute('data-research') && inDesk)) {
       anchor.setAttribute('aria-current', 'page');
       document.title = `${anchor.textContent} · MarketDataHub`;
@@ -630,7 +636,13 @@ function navigate() {
 function updateVisibility() {
   const independent = independentPages.includes(state.view);
   const enabled = Boolean(state.symbol) || independent;
-  for (const key of pages) byId(key === 'quality' ? 'quality-center' : key).hidden = !enabled || state.view !== key;
+  for (const key of pages) {
+    if (key === 'factors' || key === 'matrix') continue;
+    byId(key === 'quality' ? 'quality-center' : key).hidden = !enabled || state.view !== key;
+  }
+  byId('studio').hidden = !['factors','matrix'].includes(state.view);
+  byId('quant-nav').hidden = !quantViews.includes(state.view);
+  byId('data-nav').hidden = !dataViews.includes(state.view);
   byId('research').hidden = !enabled || !studies.includes(state.view);
   byId('forecast-nav').hidden = !enabled || !['lab', 'forecasts'].includes(state.view);
   byId('ticker').hidden = !state.symbol || independent;
@@ -720,6 +732,12 @@ async function refresh(enter = false) {
         if (controller === activeRequest) QualityDesk.render(quality);
       }
       if (state.view === 'alerts') await AlertDesk.open(controller.signal);
+      if (quantViews.includes(state.view)) {
+        byId('data-note').textContent = '行情研究 · 时间显示 UTC+8 · 研究结果为独立快照，不参与实盘交易';
+        if (state.view === 'daily') DailyDesk.open(enter);
+        else if (state.view === 'portfolio') PortfolioDesk.open(state.symbol, state.symbols, enter);
+        else Studio.open(state.symbol, state.symbols, enter, state.view);
+      }
       if (state.view === 'history' && (enter || !byId('history-form'))) HistoryDesk.open(state.symbol);
       if (state.view === 'warehouse') {
         byId('data-note').textContent = '按 UTC 日期查仓 · 明细北京时间 UTC+8 · 索引状态每 15 秒刷新';
@@ -835,7 +853,7 @@ byId('coverage-head').append(...coverageFrames.map((frame) => element('th', fram
 wireSwitch('side', renderBook);
 wireSwitch('usage', renderUsage);
 wireSwitch('frame', () => { resetCandles(); refresh(); });
-byId('refresh').addEventListener('click', () => refresh(state.view === 'history'));
+byId('refresh').addEventListener('click', () => refresh(state.view === 'history' || quantViews.includes(state.view)));
 byId('hours').addEventListener('click', (event) => {
   const button = event.target.closest('[data-hours]');
   if (!button || Number(button.dataset.hours) === studyHours) return;
@@ -893,6 +911,11 @@ byId('watch-config').addEventListener('click', async (event) => {
 byId('expand').addEventListener('click', expand);
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && byId('chart-panel').classList.contains('expanded')) expand();
+  if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && /^Digit[1-4]$/.test(event.code)
+      && !document.querySelector('dialog[open]') && !event.target.closest?.('input,textarea,select,[contenteditable]')) {
+    event.preventDefault();
+    location.hash = quantViews[Number(event.code.slice(-1))-1];
+  }
 });
 byId('theme').addEventListener('click', () => {
   const light = !document.documentElement.classList.contains('light');

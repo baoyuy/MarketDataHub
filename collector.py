@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import alerts
 import archive
+import daily
 import gap_jobs
 import ingress
 import maintenance
@@ -550,6 +551,7 @@ def serve():
     threading.Thread(target=quality.run, args=(STOP, request, True), daemon=True, name='recent-trades').start()
     threading.Thread(target=gap_jobs.run, args=(STOP, request), daemon=True, name='gap-repair').start()
     threading.Thread(target=warehouse.run, args=(STOP,), daemon=True, name='warehouse').start()
+    threading.Thread(target=daily.run, args=(STOP,), daemon=True, name='daily').start()
     maintenance_thread = threading.Thread(target=maintenance.run, args=(STOP,), daemon=True, name='backup')
     maintenance_thread.start()
     threading.Thread(target=alerts.run, args=(STOP,), daemon=True, name='alerts').start()

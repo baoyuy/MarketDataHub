@@ -22,6 +22,10 @@
   <link rel="stylesheet" href="/diagnostics.css">
   <link rel="stylesheet" href="/maintenance.css">
   <link rel="stylesheet" href="/updates.css">
+  <link rel="stylesheet" href="/studio.css">
+  <link rel="stylesheet" href="/portfolio.css">
+  <link rel="stylesheet" href="/daily.css">
+  <link rel="stylesheet" href="/workspace.css">
   <script src="/charts.js" defer></script>
   <script src="/icons.js" defer></script>
   <script src="/technicals.js" defer></script>
@@ -39,6 +43,9 @@
   <script src="/diagnostics.js" defer></script>
   <script src="/quality.js" defer></script>
   <script src="/maintenance.js" defer></script>
+  <script src="/studio.js" defer></script>
+  <script src="/portfolio.js" defer></script>
+  <script src="/daily.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/updates.js" defer></script>
 </head>
@@ -89,10 +96,9 @@
         <a href="#derivatives" data-research><i data-icon="layers"></i>合约研究</a>
         <a href="#radar"><i data-icon="radar"></i>市场雷达</a>
         <a href="#alerts"><i data-icon="bell"></i>异动提醒</a>
-        <a href="#history"><i data-icon="history"></i>历史回放</a>
-        <a href="#warehouse"><i data-icon="database"></i>研究仓库</a>
+        <a href="#factors"><i data-icon="wave"></i>量化研究</a>
         <a href="#forecasts"><i data-icon="target"></i>预测核验</a>
-        <a href="#quality"><i data-icon="check"></i>数据质量</a>
+        <a href="#history"><i data-icon="database"></i>数据中心</a>
         <a href="#system"><i data-icon="pulse"></i>系统状态</a>
       </nav>
       <div class="actions">
@@ -107,6 +113,22 @@
     <p id="error" role="alert" hidden></p>
     <a id="ops-notice" class="storage-alert" role="status" href="#system" hidden></a>
     <a id="market-notice" role="status" href="#alerts" hidden></a>
+    <div id="quant-nav" class="workspace-links panel" role="navigation" aria-label="量化研究" hidden>
+      <a href="#factors" aria-keyshortcuts="Alt+1"><i data-icon="wave"></i>因子研究</a>
+      <a href="#matrix" aria-keyshortcuts="Alt+2"><i data-icon="grid"></i>多币矩阵</a>
+      <a href="#portfolio" aria-keyshortcuts="Alt+3"><i data-icon="layers"></i>组合模拟</a>
+      <a href="#daily" aria-keyshortcuts="Alt+4"><i data-icon="book"></i>研究日报</a>
+      <span>切换工作区 <kbd>Alt</kbd> + <kbd>1–4</kbd></span>
+    </div>
+    <div id="data-nav" class="workspace-links panel" role="navigation" aria-label="数据中心" hidden>
+      <a href="#history"><i data-icon="history"></i>历史回放</a>
+      <a href="#warehouse"><i data-icon="database"></i>研究仓库</a>
+      <a href="#quality"><i data-icon="check"></i>数据质量</a>
+      <span>UTC 日归档 · 北京时间展示</span>
+    </div>
+    <section id="studio" aria-label="因子与多币研究" hidden></section>
+    <section id="portfolio" aria-label="组合模拟" hidden></section>
+    <section id="daily" aria-label="研究日报" hidden></section>
     <section id="empty" class="panel empty-state" aria-live="polite">
       <i data-icon="pulse"></i><h1 id="empty-title">正在读取行情</h1><p id="empty-note">正在检查本地行情和预测台账</p>
       <a class="link" href="#system">查看系统状态 <i data-icon="arrow"></i></a>

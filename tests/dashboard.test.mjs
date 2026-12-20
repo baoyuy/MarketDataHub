@@ -1414,6 +1414,109 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   assert.deepEqual(errors, []);
 });
 
+async function quantDesk(context, view) {
+  const {page,url,directory} = await dashboard(context);
+  const errors = [];
+  page.on('pageerror',e => errors.push(e.message));
+  const anon = await request.newContext({baseURL:url, extraHTTPHeaders:{Origin:url}});
+  context.after(() => anon.dispose());
+  assert.equal((await anon.get(`/api/${view}`)).status(),401);
+  assert.equal((await anon.post(`/api/${view}`,{data:{}})).status(),401);
+  await execFileAsync('python3',['-B','-c',`
+from pathlib import Path
+import daily, storage, sys
+from unittest.mock import patch
+root = Path(sys.argv[1])
+db = storage.database(root/'market.sqlite3', initialize=True)
+step = 300000
+end = storage.now_ms()//step*step
+with db:
+    db.execute('UPDATE warehouse_state SET seed=NULL')
+    for j,s in enumerate(('BTCUSDT','ETHUSDT')):
+        for i in range(3*288):
+            t = end-(3*288-i)*step
+            p = 1000+i+j*100
+            row = [t,p,p+4,p-1,p+1+i%3,10,t+step-1,p*10,3,7,p*7,0]
+            storage.save_bars(db,s,'5m',[row],end,source='websocket',received=t+step+50)
+with patch('pressure.level',return_value=0):
+    assert daily.step(db,root,max(end,end//storage.DAY*storage.DAY+daily.GRACE))
+db.close()
+`,directory]);
+  await page.goto(`${url}/#${view}`);
+  return {page,errors};
+}
+
+test('quant: real point-in-time panel, CSV, synchronized matrix, keyboard and narrow layouts', {timeout:30000}, async context => {
+  const {page,errors} = await quantDesk(context,'factors');
+  await page.locator('#studio-run:enabled').waitFor();
+  await page.locator('#studio-symbols').fill('BTCUSDT,ETHUSDT');
+  await page.locator('#studio-frame').selectOption('5m');
+  await page.locator('#studio-days').fill('2');
+  const response = page.waitForResponse(r => r.url().includes('/api/factors?'));
+  await page.locator('#studio-run').click();
+  const data = await (await response).json();
+  assert.ok(data.stats.length>=35 && data.stats[0].test.n>100);
+  await page.locator('#studio[data-ready=true]').waitFor();
+  assert.equal(await page.locator('#studio-stats tbody tr').count(),data.stats.length);
+  await page.locator('#studio-stats [data-focus=flow]').click();
+  assert.equal(await page.locator('#studio-correlations tbody tr').count(),12);
+  const csv = page.waitForResponse(r => r.url().includes('format=csv'));
+  await page.locator('#studio-csv').click();
+  assert.match(await (await csv).text(),/ETHUSDT,5m,asof,test/);
+  await fitDesk(page,'#studio');
+  await page.keyboard.press('Alt+2');
+  await page.locator('#studio[data-view=matrix] #studio-heat tbody tr').first().waitFor();
+  assert.equal(await page.locator('#studio-matrix tbody tr').count(),2);
+  await page.locator('#studio-filter').fill('ETH');
+  assert.equal(await page.locator('#studio-matrix tbody tr').count(),1);
+  await page.locator('#studio .st-method summary').click();
+  assert.equal(await page.locator('#studio-fingerprint').innerText(),data.fingerprint);
+  await fitDesk(page,'#studio');
+  assert.deepEqual(errors,[]);
+});
+
+test('quant: multi-asset simulation, explicit save, comparison and full trade download', {timeout:30000}, async context => {
+  const {page,errors} = await quantDesk(context,'portfolio');
+  await page.locator('#pf-symbols .pf-symbol').fill('BTCUSDT');
+  await page.locator('#pf-add').click();
+  await page.locator('#pf-symbols .pf-symbol').last().fill('ETHUSDT');
+  await page.locator('#pf-frame').selectOption('5m');
+  await page.locator('#pf-days').fill('2');
+  await page.locator('#pf-run').click();
+  await page.locator('#portfolio[data-ready=true] #pf-equity svg').first().waitFor();
+  assert.equal(await page.locator('#pf-walk tbody tr').count(),3);
+  assert.ok(await page.locator('#pf-trades tbody tr').count()>1);
+  const download = page.waitForEvent('download');
+  await page.locator('#pf-csv').click();
+  assert.match((await download).suggestedFilename(),/^portfolio-.*\.csv$/);
+  await page.locator('#pf-save').click();
+  await page.locator('#pf-list [data-open="1"]').waitFor();
+  await page.locator('#pf-mode').selectOption('aligned');
+  await page.locator('#pf-run').click();
+  await page.locator('#portfolio[data-ready=true]').waitFor();
+  await page.locator('#pf-list [data-compare="1"]').click();
+  await page.locator('#pf-compare').waitFor();
+  await fitDesk(page,'#portfolio');
+  await page.locator('#pf-list [data-open="1"]').click();
+  await page.locator('#portfolio[data-experiment="1"][data-ready=true]').waitFor();
+  assert.equal(await page.locator('#pf-mode').inputValue(),'asof');
+  assert.deepEqual(errors,[]);
+});
+
+test('quant: immutable UTC daily report, ranking, authenticated CSV and default privacy', {timeout:30000}, async context => {
+  const {page,errors} = await quantDesk(context,'daily');
+  await page.locator('#daily-rows tr').first().waitFor();
+  assert.match(await page.locator('#daily-fingerprint').textContent(),/^[a-f0-9]{64}$/);
+  assert.equal(await page.locator('#daily-factors tr').count(),4);
+  assert.equal(await page.locator('#daily-notify').isChecked(),false);
+  await page.locator('#daily-sort').selectOption('turnover');
+  const csv = await page.request.get(await page.locator('#daily-csv').evaluate(link => link.href));
+  assert.equal(csv.status(),200);
+  assert.match(await csv.text(),/ETHUSDT/);
+  await fitDesk(page,'#daily');
+  assert.deepEqual(errors,[]);
+});
+
 test('warehouse: authenticated minute projection, paging, evidence CSV and raw data link', {timeout:30000}, async context => {
   const {page, url, directory} = await dashboard(context);
   const errors = [];

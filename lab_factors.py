@@ -192,7 +192,11 @@ class _Context:
         forced = self.recorded(bar.t, 'force', cutoff)
         result['强平快照净额'] = (forced['shortUsd']-forced['longUsd'] if forced is not None else self.forced.get(bar.t))
         if all(item.flow is not None and item.quote is not None for item in window[1:]):
-            result['6 根 CVD'] = math.fsum(item.flow*item.quote for item in window[1:])
+            net = math.fsum(item.flow*item.quote for item in window[1:])
+            amount = math.fsum(item.quote for item in window[1:])
+            # Decimal exchange amounts pass through subtraction, division and
+            # multiplication. Cancellation dust must not become a full vote.
+            result['6 根 CVD'] = 0. if abs(net) <= 1e-15*amount else net
 
         i = bisect_left(self.settlements, end)-1
         if i >= 1 and self.settlements[i] >= bar.t and self.settlements[i-1] >= segment_start:
@@ -218,9 +222,10 @@ class _Context:
         return result
 
 
-def load(db, config, digest):
+def load(db, config, digest, *, benchmark=None, revision_budget=None):
     """Load once for both samples. Never end the caller's read transaction."""
     ctx = _Context(config)
+    ctx.remaining = MAX_REVISIONS if revision_budget is None else revision_budget
     if db is None:
         return ctx
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -231,7 +236,6 @@ def load(db, config, digest):
             digest.update(f'archive:{t}:{ctx.archive[t]}\n'.encode())
     if 'series' in tables and (not ctx.asof or 'series_receipts' in tables):
         linked = {'series_heads','series_links','series_revisions'} <= tables
-        budget = MAX_REVISIONS
         for name, samples in ctx.series.items():
             bucket = ctx.bucket if name == 'depth' else FIVE
             for stamp, raw, received, head in _rows(db, config, name, bucket, linked):
@@ -239,7 +243,7 @@ def load(db, config, digest):
                     continue
                 value = _decode(raw, config['symbol'], name, stamp, bucket)
                 if head is not None:
-                    chain, budget = _versions(db, config['symbol'], name, stamp, head, raw, received, value, budget)
+                    chain, ctx.remaining = _versions(db, config['symbol'], name, stamp, head, raw, received, value, ctx.remaining)
                     ctx.versions[name, stamp] = chain
                     digest.update(f'proof:{name}:{stamp}:{chain}\n'.encode())
                 # Keep even an unusable settlement as a barrier to skipping back to an older one.
@@ -254,5 +258,5 @@ def load(db, config, digest):
         symbol = config['symbol']
         ctx.spot = load_bars(db, config, symbol, 'spot_5m', digest)
         if symbol != 'BTCUSDT':
-            ctx.btc = load_bars(db, config, 'BTCUSDT', config['frame'], digest)
+            ctx.btc = benchmark or load_bars(db, config, 'BTCUSDT', config['frame'], digest)
     return ctx

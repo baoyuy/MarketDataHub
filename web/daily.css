@@ -1,0 +1,84 @@
+#daily, #daily-content { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--gap); min-width:0 }
+#daily .panel-heading, #daily .day-line, #daily .day-sort {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px
+}
+#daily .panel-heading { padding-block:10px }
+#daily :is(.note,small,dd,dt,.day-line,details) { white-space:normal; overflow-wrap:anywhere }
+#daily-form { display:grid; align-items:end; grid-template-columns:1fr 1fr .48fr .48fr; gap:12px; padding:0 var(--pad) }
+#daily-form label { display:grid; gap:6px; min-width:0; font-size:12px; color:var(--muted) }
+#daily-form button, #daily select, #daily-day, #daily-direction {
+  min-width:0; height:38px; padding-inline:10px; font:inherit; font-size:13px; border-radius:8px
+}
+#daily select, #daily-day, #daily-direction, #daily-generate { background:var(--bg); border:1px solid var(--line); color:var(--text) }
+#daily-form :is(input,select) { width:100% }
+#daily :is(select,button,label input[type=checkbox]) { cursor:pointer }
+#daily :is(select,button,input):enabled:hover { border-color:var(--accent) }
+#daily :disabled { opacity:.52; cursor:default }
+#daily .day-line { margin:16px var(--pad) 0; font-size:12px; color:var(--muted) }
+#daily .day-line label { display:flex; gap:8px; align-items:center; cursor:pointer; color:var(--secondary); font-size:13px }
+#daily-notify { accent-color:var(--accent); margin:0; width:16px; height:16px }
+#daily :is(#daily-message,#daily-jobs,#daily-warnings) { padding:10px var(--pad); border-top:1px solid var(--rule); font-size:12px }
+#daily #daily-jobs { display:flex; flex-wrap:wrap; gap:8px; max-height:118px; overflow:auto }
+#daily #daily-jobs button { padding:6px 9px; background:var(--elevated); color:var(--secondary); text-align:left }
+#daily #daily-jobs button:hover { color:var(--accent) }
+#daily :is(.day-warning,#daily-warnings,#daily-jobs span) { color:var(--amber) }
+#daily-warnings p + p { margin-top:4px }
+#daily .day-hero { background:linear-gradient(120deg,color-mix(in srgb,var(--accent) 5%,var(--panel)),var(--panel) 54%) }
+#daily .day-headline { display:grid; grid-template-columns:1.25fr 4fr; padding:0 var(--pad) var(--pad); align-items:center; gap:var(--pad) }
+#daily-breadth { display:grid; gap:6px; min-width:0 }
+#daily-breadth strong { font-size:clamp(24px,2.3vw,34px); letter-spacing:-.6px; overflow-wrap:anywhere }
+#daily .day-track { display:flex; height:7px; border-radius:6px; background:var(--line); overflow:hidden; gap:2px }
+#daily .day-track span { background:currentColor }
+#daily .day-legend { display:flex; justify-content:space-between; gap:4px; font-size:12px }
+#daily dl { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); row-gap:14px }
+#daily dl div { padding-inline:clamp(10px,1.6vw,var(--pad)); border-inline-start:1px solid var(--line) }
+#daily dl dd { font-size:clamp(17px,1.6vw,24px); font-weight:610; letter-spacing:-.4px; margin-top:4px }
+#daily dl :is(dt,small) { color:var(--muted); font-size:12px }
+#daily #daily-leaders { grid-template-columns:repeat(5,minmax(0,1fr)); border-top:1px solid var(--line); padding-block:14px; background:color-mix(in srgb,var(--panel) 65%,transparent) }
+#daily :is(#daily-leaders,#daily-quality) div:first-child { border:0 }
+#daily :is(#daily-leaders,#daily-quality) dd { font-size:14px; letter-spacing:0 }
+#daily #daily-leaders small { color:var(--secondary) }
+#daily :is(.day-sort select,#daily-direction) { height:32px }
+#daily-table { max-height:510px; position:relative; scrollbar-width:thin }
+#daily :is(td,th) { padding:12px clamp(10px,1.2vw,18px) }
+#daily th[aria-sort] { color:var(--accent) }
+#daily-table th { position:sticky; top:0; background:var(--elevated); z-index:1 }
+#daily-table :is(td,th):first-child { position:sticky; left:0; max-width:145px; white-space:normal; overflow-wrap:anywhere; border-right:1px solid var(--line) }
+#daily-table td:first-child { background:var(--panel); font-weight:600 }
+#daily-table th:first-child { z-index:2 }
+#daily-table tr:hover td { background:var(--elevated) }
+#daily-official small { display:block; color:var(--muted); margin-top:3px; font-size:12px }
+#daily-latest td { background:color-mix(in srgb,var(--blue) 5%,transparent) }
+#daily-latest td:first-child { color:var(--blue) }
+#daily-official-link { font-size:13px }
+#daily .day-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--gap) }
+#daily .day-ic { display:inline-block; min-width:6ch; padding-bottom:3px; background:linear-gradient(currentColor,currentColor) left bottom/var(--daily-scale,0%) 2px no-repeat }
+#daily #daily-quality { grid-template-columns:repeat(3,minmax(0,1fr)); padding-block:12px }
+#daily #daily-quality div:nth-child(4) { border:0 }
+#daily-proof { padding:14px var(--pad); color:var(--muted); font-size:12px; line-height:1.8 }
+#daily-proof summary { cursor:pointer; color:var(--secondary); font-size:13px }
+#daily-proof p { margin-top:10px }
+#daily-proof code { color:var(--accent); word-break:break-all }
+@media (max-width:1080px) {
+  #daily .day-pair { grid-template-columns:minmax(0,1fr) }
+  #daily .day-headline { grid-template-columns:1fr 2fr }
+  #daily #daily-summary { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@media (max-width:780px) {
+  #daily-form { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 8px }
+  #daily #daily-leaders { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  #daily #daily-leaders div:nth-child(4) { border:0 }
+}
+@media (max-width:570px) {
+  #daily .day-headline { grid-template-columns:minmax(0,1fr) }
+  #daily .day-headline #daily-summary div:nth-child(odd) { padding-inline-start:0; border:0 }
+  #daily #daily-leaders, #daily #daily-quality { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #daily #daily-leaders div:nth-child(4), #daily #daily-quality div:nth-child(4) { border-inline-start:1px solid var(--line) }
+  #daily #daily-leaders div:nth-child(odd), #daily #daily-quality div:nth-child(odd) { border:0 }
+  #daily .day-sort { gap:4px }
+  #daily :is(.day-sort select,#daily-direction,#daily-form select,#daily-day) { padding-inline:5px; font-size:12px }
+  #daily-table :is(td,th):first-child { max-width:90px }
+}
+@media (max-width:380px) {
+  #daily-form label { grid-column:1/-1 }
+}

@@ -1,0 +1,122 @@
+#studio {
+  --st-border:color-mix(in srgb,var(--accent) 32%,var(--line));
+  --st-soft:color-mix(in srgb,var(--elevated) 50%,var(--panel));
+  min-width:0; overflow-wrap:anywhere;
+}
+#studio :is(#studio-factor-view,#studio-matrix-view,.st-charts) {
+  display:grid; gap:var(--gap); grid-template-columns:minmax(0,1fr); min-width:0;
+}
+#studio .st-charts { grid-template-columns:repeat(2,minmax(0,1fr)) }
+#studio .panel-heading { padding-block:12px; gap:8px 12px; flex-wrap:wrap; min-height:56px }
+#studio .tag { white-space:normal }
+#studio :is(.note,.st-method) { line-height:1.7 }
+#studio .neutral { color:var(--amber) }
+#studio h2::before { content:''; width:3px; height:14px; flex:none; background:var(--blue); border-radius:3px }
+#studio .st-focus h2::before { background:var(--accent) }
+#studio-form { background:linear-gradient(116deg,color-mix(in srgb,var(--blue) 6%,var(--panel)),var(--panel) 53%) }
+#studio-form .tag { color:var(--blue); background:color-mix(in srgb,var(--blue) 10%,transparent) }
+#studio .st-controls {
+  display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); align-items:end; gap:12px; padding:2px var(--pad) 0;
+}
+#studio .st-controls :is(.st-symbols,.st-factor,.st-at) { grid-column:span 2 }
+#studio label { display:grid; grid-template-columns:minmax(0,1fr); gap:5px; font-size:12px; color:var(--secondary); min-width:0 }
+#studio :is(input,select,#studio-direction) {
+  background:var(--bg); border:1px solid var(--line); color:var(--text); border-radius:7px; height:40px;
+  font:inherit; font-size:13px; min-width:0; max-width:100%; padding:0 10px; text-overflow:ellipsis;
+}
+#studio-form :is(input,select) { width:100% }
+#studio-symbols { text-transform:uppercase }
+#studio-run { color:var(--bg); padding-inline:6px }
+#studio select { cursor:pointer }
+#studio button:disabled { opacity:.55; cursor:not-allowed }
+#studio :is(input,select,#studio-direction):hover { border-color:var(--accent) }
+#studio :is(.st-line,.st-tools,#studio-pairs) { display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; min-width:0 }
+#studio .st-line { color:var(--muted); font-size:12px; justify-content:space-between; margin:12px var(--pad) }
+#studio .st-status { margin-inline:2px; min-height:26px }
+#studio .st-line button { color:var(--accent); min-height:26px; font-weight:550 }
+#studio .st-line button:hover { text-decoration:underline }
+#studio-csv { background:var(--tint); padding:6px 12px; font-size:13px }
+#studio summary { cursor:pointer; color:var(--secondary); font-weight:500 }
+#studio summary:hover { color:var(--accent) }
+#studio details { font-size:12px; padding:11px var(--pad); color:var(--muted) }
+#studio-watch { border-top:1px solid var(--rule) }
+#studio-pairs { margin-top:10px }
+#studio-pairs button { padding:7px 11px; background:var(--elevated); color:var(--secondary); max-width:100%; border:1px solid transparent }
+#studio-pairs button[aria-pressed=true] { color:var(--accent); background:var(--tint); border-color:var(--st-border) }
+#studio-pairs button:enabled:hover { border-color:var(--accent) }
+#studio :is(#studio-scope,time,.st-readout,.st-kpis small,.st-bars small) { font-size:12px; color:var(--muted) }
+#studio-scope { margin:0 2px 12px }
+#studio-warnings:not(:empty) { max-height:164px; overflow-y:auto; scrollbar-width:thin; margin-bottom:var(--gap) }
+#studio-warnings p:last-child { margin:0 }
+#studio .st-focus {
+  background:linear-gradient(112deg,color-mix(in srgb,var(--accent) 8%,var(--panel)),var(--panel) 44%);
+  border-color:var(--st-border);
+}
+#studio .st-kpis { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px 0; padding:3px 0 }
+#studio .st-kpis div { padding:0 var(--pad); border-left:1px solid var(--line) }
+#studio .st-kpis div:first-child { border:0 }
+#studio .st-kpis dt { white-space:normal; color:var(--secondary) }
+#studio .st-kpis dd { margin:2px 0; font-size:clamp(19px,1.8vw,28px); letter-spacing:-.03em; line-height:1.4; font-weight:610 }
+#studio :is(#studio-groups,#studio-decay) { padding:0 var(--pad) }
+#studio .st-bars {
+  display:grid; grid-template-columns:44px minmax(48px,1fr) 80px 65px; align-items:center; min-height:45px; gap:10px;
+  font-size:12px; text-align:right; border-top:1px solid var(--rule);
+}
+#studio .st-bars b { font-weight:550; color:var(--secondary); text-align:left }
+#studio .st-bars.st-selected b { color:var(--accent) }
+#studio .st-bars span span { display:block }
+#studio .st-track { height:6px; border-radius:3px; position:relative; background:var(--elevated); overflow:hidden }
+#studio .st-track::after { content:''; position:absolute; inset:0 50% 0 auto; width:1px; background:var(--muted) }
+#studio .st-track i { position:absolute; left:50%; top:0; bottom:0; border-radius:0 3px 3px 0; background:currentColor }
+#studio .st-track i.down { left:auto; right:50%; border-radius:3px 0 0 3px }
+#studio .st-track + .st-track { margin-top:6px }
+#studio .st-track + .st-track i { opacity:.6 }
+#studio .st-missing { opacity:.35 }
+#studio .st-tools :is(select,input,#studio-direction), #studio #studio-heat-family {
+  background:var(--st-soft); font-size:12px; color:var(--secondary); height:34px;
+}
+#studio-filter { width:9em }
+#studio .table-wrap { max-height:min(64vh,560px); scrollbar-width:thin; overscroll-behavior-inline:contain }
+#studio :is(th,td) { padding:10px 12px; font-size:12px }
+#studio :is(th,td):first-child { position:sticky; left:0; border-right:1px solid var(--line); z-index:1 }
+#studio td:first-child { background:var(--panel); font-weight:550; color:var(--secondary) }
+#studio tr:hover td:first-child { background:var(--elevated) }
+#studio th { position:sticky; top:0; z-index:2; background:var(--st-soft) }
+#studio th:first-child { z-index:3 }
+#studio-stats button { display:block; min-height:30px; color:var(--secondary); font-size:13px; padding:3px 7px; text-align:left }
+#studio-stats button:is(:hover,[aria-pressed=true]) { color:var(--accent); background:var(--tint) }
+#studio #studio-stats td { padding-block:5px }
+#studio :is(#studio-stats,#studio-matrix) td:has(.st-heat), #studio :is(#studio-heat,#studio-correlations) td:not(:first-child) { padding:2px }
+#studio .st-heat {
+  background:color-mix(in srgb,var(--ink,var(--elevated)) var(--intensity,60%),var(--panel));
+  color:var(--text); display:block; border-radius:4px; padding:8px; text-align:center;
+}
+#studio .st-heat.up { --ink:var(--up) }
+#studio .st-heat.down { --ink:var(--down) }
+#studio .st-heat.st-self { color:var(--muted); background:var(--elevated) }
+#studio .st-readout { padding:0 var(--pad) 12px; color:var(--secondary) }
+#studio :is(#studio-heat,#studio-correlations) th:not(:first-child) { text-align:center }
+#studio :is(#studio-heat,#studio-correlations) td:not(:first-child):is(.st-active,:hover) .st-heat { box-shadow:inset 0 0 0 1px var(--accent) }
+#studio-correlations .st-heat { cursor:crosshair; min-width:54px }
+#studio .st-method { margin-top:var(--gap) }
+#studio .st-method p { margin-top:8px }
+#studio .st-hash { margin:12px 2px 0; color:var(--muted); font-size:12px }
+#studio-fingerprint { user-select:all; color:var(--secondary) }
+@media (max-width:960px) {
+  #studio .st-controls { grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px }
+  #studio .st-controls .st-symbols { grid-column:1/-1 }
+  #studio .st-controls .st-factor { grid-column:span 1 }
+  #studio .st-charts { grid-template-columns:minmax(0,1fr) }
+}
+@media (max-width:650px) {
+  #studio .st-controls, #studio .st-kpis { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #studio .st-controls .st-factor { grid-column:1/-1 }
+  #studio .st-kpis div:nth-child(3) { border:0 }
+  #studio .st-tools { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); width:100%; gap:8px }
+  #studio-filter { width:100% }
+  #studio :is(input,select,#studio-direction) { padding:0 6px }
+  #studio .st-bars { grid-template-columns:34px minmax(48px,1fr) 68px 48px; gap:6px }
+  #studio :is(td,th):first-child { padding-inline:8px; max-width:124px; white-space:normal }
+  #studio-stats button { font-size:12px; padding-inline:2px }
+  #studio-csv { width:100% }
+}

@@ -22,12 +22,15 @@ import admin
 import alerts
 import archive_metrics
 import capacity
+import daily
+import factors
 import gap_jobs
 import history
 import insights
 import experiments
 import lab
 import operations
+import portfolio
 import quality
 import maintenance
 import replay
@@ -51,6 +54,7 @@ STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates
           'history.js', 'monitor.js', 'monitor.css', 'integrity.js', 'workstation.js', 'workstation.css',
           'alerts.js', 'alerts.css', 'replay.js', 'replay.css', 'lab.js', 'lab.css', 'performance.css',
           'quality.js', 'quality.css', 'maintenance.js', 'maintenance.css', 'updates.css',
+          'studio.js', 'studio.css', 'daily.js', 'daily.css', 'portfolio.js', 'portfolio.css', 'workspace.css',
           'gap-jobs.js', 'gap-jobs.css', 'diagnostics.js', 'diagnostics.css', 'warehouse.js', 'warehouse.css'}
 LOGIN_FILES = {'/login': 'login.html', '/login.css': 'login.css', '/login.js': 'login.js'}
 HOST = re.compile(r'([a-z0-9.-]{1,253}|\[::1\])(?::[0-9]{1,5})?')
@@ -484,7 +488,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def send_bytes(self, body, content_type, status=HTTPStatus.OK, *, cookie=None, filename=None):
         self.send_response(status)
-        if (status == HTTPStatus.OK and urlparse(self.path).path == '/api/quality'
+        if (status == HTTPStatus.OK and not filename and urlparse(self.path).path in
+                ('/api/quality','/api/portfolio','/api/factors','/api/daily','/api/warehouse','/api/lab')
                 and self.command in ('GET','HEAD') and len(body) > 8192):
             self.send_header('Vary', 'Accept-Encoding')
             if 'gzip' in (s.strip().lower() for s in self.headers.get('Accept-Encoding','').split(',')):
@@ -611,7 +616,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return self.send_json(overview(self.data_dir, include_coverage=coverage_requested))
             if request.path in ('/api/history', '/api/radar', '/api/research', '/api/review',
                                 '/api/workstation', '/api/alerts', '/api/replay', '/api/lab', '/api/quality',
-                                '/api/maintenance', '/api/gap-jobs', '/api/experiments', '/api/warehouse'):
+                                '/api/maintenance', '/api/gap-jobs', '/api/experiments', '/api/warehouse',
+                                '/api/factors', '/api/portfolio', '/api/daily'):
                 return self.analysis_route(request)
             if request.path == '/api/watchlist':
                 db = open_database(self.data_dir)
@@ -643,15 +649,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, 'market data not ready')
 
     def analysis_route(self, request):
-        params = parse_qs(request.query, max_num_fields=12, keep_blank_values=True, strict_parsing=True) if request.query else {}
-        long_fields = {'/api/workstation': {'symbols'}, '/api/warehouse': {'cursor', 'snapshot'}}
+        maximum = 32 if request.path == '/api/portfolio' else 12
+        params = parse_qs(request.query, max_num_fields=maximum, keep_blank_values=True, strict_parsing=True) if request.query else {}
+        long_fields = {'/api/workstation': {'symbols'}, '/api/factors': {'symbols'},
+                       '/api/portfolio': {'symbols','weights','factors'}}
         if any(len(v) != 1 or len(v[0]) > (512 if k in long_fields.get(request.path, ()) else 64)
                for k, v in params.items()):
             raise ValueError
         args = {k: v[0] for k, v in params.items()}
         path, now = request.path, now_ms()
-        slots = {'/api/history': self.server.exports, '/api/warehouse': self.server.exports,
-                 '/api/lab': self.server.simulations}.get(path, self.server.analytics)
+        slots = self.server.analytics
+        if path in ('/api/history','/api/warehouse'):
+            slots = self.server.exports
+        elif path=='/api/lab' or path in ('/api/portfolio','/api/factors') and args:
+            slots = self.server.simulations
         if not slots.acquire(blocking=False):
             return self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '查询繁忙，请稍后重试。')
         try:
@@ -665,12 +676,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                                       int(days), int(minimum)))
             db = open_database(self.data_dir)
             try:
-                if path in ('/api/history', '/api/replay', '/api/lab', '/api/warehouse'):
+                studies = {'/api/lab':lab, '/api/factors':factors, '/api/portfolio':portfolio, '/api/daily':daily}
+                if path in studies or path in ('/api/history', '/api/replay', '/api/warehouse'):
                     try:
                         if path == '/api/warehouse':
                             result = warehouse.query(db, args, now, root=self.data_dir)
-                        elif path == '/api/lab':
-                            result = lab.query(db, args, now)
+                        elif path in studies:
+                            result = studies[path].query(db, args, now)
                         elif path == '/api/replay':
                             result = replay.query(db, self.data_dir, args, now)
                         else:
@@ -711,7 +723,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     db.close()
             if isinstance(result, tuple):
                 name, mime, body = result
-                if not re.fullmatch(r'[^\W_]{1,32}USDT-[a-zA-Z0-9_-]+\.(csv|parquet|zip)', name):
+                if not re.fullmatch(r'(?:[^\W_]{1,32}USDT-[a-zA-Z0-9_-]+\.(csv|parquet|zip)|MarketDataHub-daily-\d{4}-\d{2}-\d{2}\.csv)', name):
                     raise ValueError
                 return self.send_bytes(body, mime, filename=name)
             return self.send_json(result)
@@ -760,8 +772,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def post_route(self, request):
         if request.path == '/api/version':
             return self.request_update(request.query)
-        if request.path == '/api/experiments' and not request.query:
-            payload = self.payload(2048)
+        if request.path in ('/api/experiments','/api/portfolio') and not request.query:
+            backend = portfolio if request.path == '/api/portfolio' else experiments
+            payload = self.payload(4096 if backend is portfolio else 2048)
             if not self.server.simulations.acquire(blocking=False):
                 return self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '回测繁忙，请稍后重试。')
             try:
@@ -769,14 +782,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if db is None:
                     raise FileNotFoundError('database')
                 try:
-                    verified = experiments.verify(db, payload, now_ms())
+                    verified = backend.verify(db, payload, now_ms())
                 finally:
                     db.close()
                 db = database(self.data_dir/'market.sqlite3')
                 try:
                     with db:
                         db.execute('BEGIN IMMEDIATE')
-                        result = experiments.save(db, verified, now_ms())
+                        result = backend.save(db, verified, now_ms())
                 finally:
                     db.close()
             except ValueError as error:
@@ -788,7 +801,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.server.simulations.release()
             return self.send_json(result)
         changes = {'/api/alerts': alerts.change, '/api/quality': quality.change, '/api/maintenance': maintenance.change,
-                   '/api/gap-jobs': gap_jobs.change}
+                   '/api/gap-jobs': gap_jobs.change, '/api/daily': daily.change}
         if request.path in changes and not request.query:
             handler = changes[request.path]
             payload = self.payload(1024)
