@@ -84,6 +84,8 @@ test('dashboard: empty start, historical quotes, chart controls, navigation and 
   await page.locator('#refresh').click();
   await page.locator('#chart canvas').first().waitFor();
   assert.equal(await page.locator('#mode').textContent(), '历史快照');
+  assert.equal(await page.locator('#candle-status').getAttribute('data-state'), 'history');
+  assert.ok(await page.locator('#countdown').isHidden());
   assert.equal(await page.locator('.performance button').count(), 5);
   assert.equal(await page.locator('.level').count(), 2);
   await page.getByRole('button', { name: '只看买盘' }).click();
@@ -119,6 +121,70 @@ test('dashboard: empty start, historical quotes, chart controls, navigation and 
     const expand = await page.locator('#expand').boundingBox();
     assert.ok(expand.x + expand.width <= toolbar.x + toolbar.width + 1, `${width}px controls clipped`);
   }
+  assert.deepEqual(errors, []);
+});
+
+test('live candles: tick size, wick-only revisions, rollover, expiry and stream switching', { timeout: 20000 }, async (context) => {
+  const { page, url, directory } = await dashboard(context);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await seed(directory, 'BTCUSDT', 100);
+  const start = Date.UTC(2026, 11, 14);
+  const width = 15 * 60000;
+  const bar = (openMs, span = width) => ({ openMs, closeMs: openMs + span - 1, open: 100, high: 102, low: 97, close: 100, volume: 50 });
+  const candles = Array.from({ length: 120 }, (_, i) => bar(start - (120 - i) * width));
+  const live = { ...bar(start), updated: start + 1000, close: 101.4 };
+  const initial = { symbol: 'BTCUSDT', frame: '15m', source: 'database', candles, live, tickSize: '0.10', serverTime: live.updated };
+  await page.route('**/api/symbols/BTCUSDT/candles?*', (route) => {
+    const frame = new URL(route.request().url()).searchParams.get('frame');
+    const weekly = { ...initial, frame, candles: [], live: { ...live, closeMs: start + 7 * 86400000 - 1 } };
+    return route.fulfill({ json: frame === '1w' ? weekly : initial });
+  });
+  await page.addInitScript(() => {
+    window.streams = [];
+    window.EventSource = class {
+      constructor(url) { this.url = url; window.streams.push(this); }
+      close() { this.closed = true; }
+    };
+  });
+  const emit = (data, index = 0) => page.evaluate(([message, i]) => {
+    window.streams[i].onmessage({ data: JSON.stringify(message) });
+  }, [{ ...initial, candles: candles.slice(-2), ...data }, index]);
+  const text = (id) => page.locator(`#${id}`).textContent();
+  await page.goto(url);
+  await page.locator('#candle-status[data-state="live"]').waitFor();
+  assert.equal(await page.locator('[data-frame]').count(), 11);
+  assert.equal(await text('price'), '101.4');
+  assert.match(await text('ma-values'), /MA7 100\.2/);
+  assert.match(await text('countdown'), /^00:14:\d\d$/);
+  assert.equal(await page.evaluate(() => window.streams[0].url), '/api/symbols/BTCUSDT/candles/stream?frame=15m');
+  const revised = { ...live, high: 104.3, low: 96.6, volume: 234.5, updated: start + 2000 };
+  await emit({ serverTime: revised.updated, live: revised });
+  assert.match(await text('ohlc'), /高104\.3低96\.6收101\.4/);
+  assert.match(await text('volume'), /234\.5/);
+  const correction = [{ ...candles.at(-2), close: 101.4 }, candles.at(-1)];
+  await emit({ serverTime: start + 3000, live: revised, candles: correction });
+  assert.match(await text('ma-values'), /MA7 100\.4/);
+  const next = { ...bar(start + width), updated: start + width + 10, close: 98.3 };
+  const completed = { ...revised, close: 100.7 };
+  await emit({ serverTime: next.updated, live: next, candles: [candles.at(-1), completed] });
+  await emit({ serverTime: revised.updated, live: revised }); // older response cannot rewind the chart
+  assert.equal(await text('price'), '98.3');
+  assert.match(await text('ohlc'), /12-14 08:15/);
+  await emit({ serverTime: next.updated + 16000, live: next });
+  assert.ok(await page.locator('#countdown').isHidden());
+  assert.match(await text('ohlc'), /12-14 08:00.*收100\.7/);
+  await page.locator('[data-frame="1w"]').click();
+  await page.locator('#candle-status[data-state="live"]').waitFor();
+  assert.match(await text('countdown'), /6天 23:59:/);
+  await emit({ serverTime: next.updated + 18000, live: next });
+  assert.equal(await text('price'), '101.4');
+  assert.ok(await page.evaluate(() => window.streams[0].closed && window.streams[1].url.endsWith('frame=1w')));
+  await page.evaluate(() => window.streams[1].onerror());
+  await page.locator('#candle-status[data-state="delayed"]').waitFor();
+  await page.waitForFunction(() => window.streams.length === 3, null, { timeout: 6000 });
+  await page.locator('nav a[href="#system"]').click();
+  await page.waitForFunction(() => window.streams.every((s) => s.closed));
   assert.deepEqual(errors, []);
 });
 

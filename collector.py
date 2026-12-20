@@ -15,8 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 import archive
 import compaction
 from storage import (CORE, DAY, DERIVATIVES, MINUTE, ROOT, WIDTH, cache_indicators, database,
-                     archive_status, get, missing_start, now_ms, public, put, queue_event, sample,
-                     save_bars, watchlist)
+                     archive_status, frame_start, get, missing_start, now_ms, public, put, queue_event,
+                     sample, save_bars, validate_bars, watchlist)
 
 
 STOP = threading.Event()
@@ -49,10 +49,10 @@ def event_identity(kind, row):
         return row.get('u', row.get('lastUpdateId'))
     if plain == 'bookTicker':
         return row.get('u', row.get('T', row.get('E')))
-    if plain == 'kline_1m':
+    if plain.startswith('kline_'):
         candle = row.get('k', {})
         return ':'.join(str(value) for value in
-                        (candle.get('t'), row.get('E'), candle.get('n'), candle.get('x'), candle.get('c'), candle.get('v')))
+                        (plain, row.get('E'), *(candle.get(k) for k in ('t', 'n', 'x', 'o', 'h', 'l', 'c', 'v'))))
     if plain == 'forceOrder':
         order = row.get('o', {})
         return ':'.join(str(value) for value in
@@ -68,7 +68,10 @@ def stream_event(db, event, now):
         return
     market = 'spot' if kind.startswith('spot_') else 'futures'
     plain = kind.removeprefix('spot_')
-    queue_event(db, 'websocket', market, symbol, plain, timestamp, now, row, event_identity(kind, row))
+    # Keep the original 1m partition. Share one new partition across higher intervals
+    # instead of creating ten small Parquet files per batch. The raw k.i is retained.
+    partition = 'kline_multi' if plain.startswith('kline_') and plain != 'kline_1m' else plain
+    queue_event(db, 'websocket', market, symbol, partition, timestamp, now, row, event_identity(kind, row))
     prefix = 'spot:' if market == 'spot' else ''
     if plain == 'bookTicker':
         stamp = row.get('T', row.get('E', now))
@@ -85,13 +88,27 @@ def stream_event(db, event, now):
     elif plain == 'markPrice':
         put(db, symbol, 'mark', timestamp, dict(symbol=symbol, time=timestamp, markPrice=row['p'],
             indexPrice=row['i'], lastFundingRate=row['r'], nextFundingTime=row['T']))
-    elif plain == 'kline_1m':
+    elif plain.startswith('kline_'):
         candle = row['k']
+        unit = plain.removeprefix('kline_')
+        if (unit not in WIDTH or (market == 'spot' and unit != '1m') or candle['i'] != unit
+                or candle.get('s', symbol) != symbol or not isinstance(candle['x'], bool)):
+            return
         bar = [candle[name] for name in ('t', 'o', 'h', 'l', 'c', 'v', 'T', 'q', 'n', 'V', 'Q')]+['0']
-        frame = 'spot_1m' if market == 'spot' else '1m'
-        put(db, symbol, kind, timestamp, bar)
+        if frame_start(unit, bar[0]) != bar[0] or bar[6]+1 != bar[0]+WIDTH[unit]:
+            return
+        frame = 'spot_1m' if market == 'spot' else unit
         if candle['x']:
-            save_bars(db, symbol, frame, [bar], now)
+            # A late final packet must not undo an authoritative REST reconciliation.
+            confirmed = db.execute('SELECT updated FROM latest WHERE symbol=? AND name=?',
+                                   (symbol, 'confirmed:'+frame)).fetchone()
+            if timestamp >= bar[6] and (not confirmed or confirmed[0] <= bar[0]):
+                # E is exchange time. A slightly slow host clock shouldn't delay
+                # a confirmed close until the scheduled REST run.
+                save_bars(db, symbol, frame, [bar], max(now, timestamp))
+        elif bar[0] <= timestamp <= bar[6]:
+            validate_bars([bar], WIDTH[unit], bar[6]+1)
+            put(db, symbol, kind, timestamp, bar)
     elif plain == 'aggTrade':
         put(db, symbol, kind, row['T'], dict(time=row['T'], id=row.get('a'), price=row['p'], quantity=row['q'],
                                              maker=bool(row.get('m')), firstId=row.get('f'), lastId=row.get('l')))
@@ -112,6 +129,34 @@ def save_depth(db, symbol, payload, prefix=''):
     sample(db, symbol, prefix+'depth', payload['T']//period*period, summary)
 
 
+def consume_batch(db, line):
+    now = now_ms()
+    with db:
+        payload = json.loads(line)
+        for item in payload.values() if isinstance(payload, dict) else payload:
+            try:
+                stream_event(db, item, now)
+            except (IndexError, ValueError, KeyError, TypeError) as error:
+                logging.warning('invalid websocket item: %s', error)
+
+
+def stop_stream(db, process):
+    # The Go client flushes on SIGTERM. Drain stdout while waiting or its last
+    # write can fill the pipe and stall the entire watchlist restart.
+    process.terminate()
+    # Read through the same buffered reader as the normal batch loop so that a
+    # prefetched part of the last line isn't lost when switching to a timed wait.
+    watchdog = threading.Timer(8, process.kill)
+    watchdog.start()
+    try:
+        for line in process.stdout:
+            consume_batch(db, line)
+    finally:
+        process.stdout.close()
+        process.wait()
+        watchdog.cancel()
+
+
 def stream():
     db = database()
     while not STOP.is_set():
@@ -119,27 +164,18 @@ def stream():
         if not symbols:
             STOP.wait(2)
             continue
-        process = None
         try:
             process = subprocess.Popen([ROOT/'bin/stream', *symbols], stdout=subprocess.PIPE)
             logging.info('stream started: %s', ','.join(symbols))
-            for line in process.stdout:
-                now = now_ms()
-                with db:
-                    payload = json.loads(line)
-                    for item in payload.values() if isinstance(payload, dict) else payload:
-                        try:
-                            stream_event(db, item, now)
-                        except (IndexError, ValueError, KeyError, TypeError) as error:
-                            logging.warning('invalid websocket item: %s', error)
-                if STOP.is_set() or set(symbols) != set(watchlist(db, now)):
-                    break
+            try:
+                for line in process.stdout:
+                    consume_batch(db, line)
+                    if STOP.is_set() or set(symbols) != set(watchlist(db, now_ms())):
+                        break
+            finally:
+                stop_stream(db, process)
         except Exception:
             logging.exception('stream failed')
-        finally:
-            if process is not None:
-                process.terminate()
-                process.wait(timeout=10)
         STOP.wait(2)
 
 
@@ -170,22 +206,32 @@ def archive_stream():
         db.close()
 
 
-def backfill(db, symbol, frame, now):
+def backfill(db, symbol, frame, now, *, reconcile=False):
     unit = frame.removeprefix('spot_')
     width = WIDTH[unit]
     spot = frame.startswith('spot_')
-    end = now//width*width
+    end = frame_start(frame, now)
     count = 60 if frame == 'spot_5m' else 400
     start = missing_start(db, symbol, frame, end, count)
+    if reconcile and not spot:
+        # Recheck recent closes and all WS-only bars since the last REST success.
+        confirmed = db.execute('SELECT updated FROM latest WHERE symbol=? AND name=?',
+                               (symbol, 'confirmed:'+frame)).fetchone()
+        start = min(start, end-3*width, confirmed[0] if confirmed else end)
     if start >= end:
         put(db, symbol, 'confirmed:'+frame, end, end)
-        if not spot and unit != '1m':
+        if frame in public.INTERVALS:
             cache_indicators(db, symbol, unit, now)
         return
     origin, path = (public.SPOT, '/api/v3/klines') if spot else (public.BASE, '/fapi/v1/klines')
     for _ in range(4):
         until = min(start+498*width, end)
-        rows = request(origin, path, symbol=symbol, interval=unit, startTime=start, endTime=until, limit=499)
+        rows = request(origin, path, symbol=symbol, interval=unit, startTime=start, endTime=until,
+                       limit=(until-start)//width+1)
+        if len(rows) == 1 and rows[0][0] == until == end and not db.execute(
+                'SELECT 1 FROM candles WHERE symbol=? AND frame=? LIMIT 1', (symbol, frame)).fetchone():
+            # A newly listed contract can be in its first day/week. No close exists yet.
+            return
         if len(rows) < 2 or rows[-1][0] != until or rows[-2][6]+1 != until:
             raise ValueError(f'{frame} waiting for following candle')
         rows = rows[:-1]
@@ -203,7 +249,7 @@ def backfill(db, symbol, frame, now):
             break
     if start < end:
         raise ValueError('catch-up continues next cycle')
-    if not spot and unit != '1m':
+    if frame in public.INTERVALS:
         cache_indicators(db, symbol, unit, now)
 
 
@@ -245,7 +291,7 @@ def collect_global(db, task, symbols):
 def collect_symbol(db, symbol, task):
     now = now_ms()
     if task.removeprefix('spot_') in WIDTH:
-        backfill(db, symbol, task, now)
+        backfill(db, symbol, task, now, reconcile=True)
     elif task in DERIVATIVES:
         previous = db.execute('SELECT max(observed) FROM series WHERE symbol=? AND name=?', (symbol, task)).fetchone()[0]
         width = WIDTH['5m']
@@ -316,9 +362,10 @@ def jobs(symbols, now):
         yield symbol, 'openInterest', now+(7000 if symbol in CORE else 8000)
         for task in ('ticker', 'mark', 'depth', 'ticker/bookTicker'):
             yield symbol, task, now+(10000 if symbol in CORE else 12000)
-        for frame in (*public.INTERVALS, '1m', 'spot_5m', 'spot_1m'):
+        for frame in (*WIDTH, 'spot_5m', 'spot_1m'):
             width = WIDTH[frame.removeprefix('spot_')]
-            yield symbol, frame, (now//width+1)*width+4000
+            # Long intervals also get checked during the open candle, not once a week.
+            yield symbol, frame, min(frame_start(frame, now)+width+4000, now+15*MINUTE)
         for task in DERIVATIVES:
             yield symbol, task, (now//(5*MINUTE)+1)*5*MINUTE+35000
         yield symbol, 'fundingRate', (now//(60*MINUTE)+1)*60*MINUTE+3000

@@ -96,12 +96,24 @@
         <article class="panel chart-panel" id="chart-panel">
           <div class="toolbar">
             <h2><i data-icon="trend"></i>价格走势</h2>
+            <div class="candle-info">
+              <span id="candle-status" data-state="loading" role="status">正在读取</span>
+              <span id="countdown" role="timer" aria-label="距收盘" hidden></span>
+              <span id="candle-gap" class="neutral" title="部分周期缺少已收盘 K 线" hidden>历史有缺口</span>
+              <span class="candle-zone">UTC+8</span>
+            </div>
             <div id="frames" class="switch" role="group" aria-label="K 线周期">
+              <button data-frame="1m" aria-pressed="false">1m</button>
               <button data-frame="5m" aria-pressed="false">5m</button>
               <button data-frame="15m" aria-pressed="true">15m</button>
+              <button data-frame="30m" aria-pressed="false">30m</button>
               <button data-frame="1h" aria-pressed="false">1h</button>
+              <button data-frame="2h" aria-pressed="false">2h</button>
               <button data-frame="4h" aria-pressed="false">4h</button>
+              <button data-frame="6h" aria-pressed="false">6h</button>
+              <button data-frame="12h" aria-pressed="false">12h</button>
               <button data-frame="1d" aria-pressed="false">1D</button>
+              <button data-frame="1w" aria-pressed="false">1W</button>
             </div>
             <div class="chart-options">
               <button class="indicator" id="averages" aria-label="切换移动平均线" aria-pressed="true" title="移动平均线"><i data-icon="wave"></i>MA</button>
@@ -113,7 +125,7 @@
             </div>
           </div>
           <div class="plot">
-            <div id="chart" role="img" aria-label="已收盘价格和成交量"></div>
+            <div id="chart" role="img" aria-label="合约价格走势及成交量" aria-describedby="candle-status"></div>
             <div class="legend" id="legend" hidden>
               <div id="ohlc"></div><div id="ma-values"></div>
             </div>
@@ -230,7 +242,7 @@
       </div>
       <article class="panel">
         <div class="panel-heading"><h1><i data-icon="database"></i>数据覆盖</h1><span class="muted">已收盘 K 线数量</span></div>
-        <div class="table-wrap"><table><thead><tr><th>合约</th><th>报价时间</th><th>1m</th><th>5m</th><th>15m</th><th>1h</th><th>4h</th><th>1D</th><th>现货 1m</th><th>现货 5m</th></tr></thead><tbody id="coverage"></tbody></table></div>
+        <div class="table-wrap"><table class="coverage-table"><thead><tr id="coverage-head"><th>合约</th><th>报价时间</th></tr></thead><tbody id="coverage"></tbody></table></div>
         <p class="note" id="coverage-note"></p>
       </article>
     </section>

@@ -6,6 +6,7 @@ import math
 import mimetypes
 import os
 import re
+import select
 import socket
 import sqlite3
 import time
@@ -19,7 +20,7 @@ import admin
 import archive_metrics
 import releases
 from storage import (MAX_WATCH, WIDTH, add_watch, archive_status, configured_watchlist,
-                     database, remove_watch, watchlist)
+                     database, frame_start, remove_watch, watchlist)
 from scorecard import accuracy, counts, plan_stats, read_ledger, settled
 
 
@@ -193,6 +194,21 @@ def archived_snapshot(folder):
     return payload if isinstance(payload, dict) else {}
 
 
+def tick_size(db, symbol, snapshot):
+    info = latest_row(db, symbol, 'exchangeInfo')[1] if db else snapshot.get('exchangeInfo')
+    if not isinstance(info, list):
+        return None
+    for contract in info:
+        if not isinstance(contract, dict) or contract.get('symbol', symbol) != symbol:
+            continue
+        for rule in contract.get('filters') or []:
+            if isinstance(rule, dict) and rule.get('filterType') == 'PRICE_FILTER':
+                tick = str(rule.get('tickSize', ''))
+                if re.fullmatch(r'\d+(?:\.\d+)?', tick) and 0 < float(tick) < math.inf:
+                    return tick
+    return None
+
+
 def market_quote(db, symbol, snapshot, now):
     if db is None:
         ticker = snapshot.get(symbol+'_24h', {})
@@ -211,6 +227,7 @@ def market_quote(db, symbol, snapshot, now):
     return dict(updated=updated, ageSec=age_seconds(updated, now),
                 fresh=bool(db and updated and -5000 <= now-updated <= 20000),
                 source='database' if db else 'snapshot', lastPrice=ticker.get('lastPrice'),
+                tickSize=tick_size(db, symbol, snapshot),
                 markPrice=mark.get('markPrice'), fundingRate=mark.get('lastFundingRate'),
                 openInterest=interest.get('openInterest'), changePct=ticker.get('priceChangePercent'),
                 highPrice=ticker.get('highPrice'), lowPrice=ticker.get('lowPrice'), quoteVolume=ticker.get('quoteVolume'))
@@ -247,9 +264,8 @@ def archived_bars(snapshot, symbol, frame):
 def recent_bars(db, snapshot, symbol, frame, limit, now):
     if db is None:
         return archived_bars(snapshot, symbol, frame)[-limit:]
-    width = WIDTH[frame.removeprefix('spot_')]
     rows = db.execute('''SELECT payload FROM candles WHERE symbol=? AND frame=? AND opened<?
-                         ORDER BY opened DESC LIMIT ?''', (symbol, frame, now//width*width, limit))
+                         ORDER BY opened DESC LIMIT ?''', (symbol, frame, frame_start(frame, now), limit))
     return [json.loads(row[0]) for row in rows][::-1]
 
 
@@ -363,6 +379,38 @@ def symbol_detail(symbol, data=DEFAULT_DATA, now=None):
             db.close()
 
 
+def candle_fields(row):
+    return dict(openMs=row[0], open=row[1], high=row[2], low=row[3], close=row[4], volume=row[5], closeMs=row[6])
+
+
+def chart_data(db, snapshot, symbol, frame, limit, now):
+    clock_time, clock = latest_row(db, '', 'clock')
+    if clock_time and -5000 <= now-clock_time <= 120000 and isinstance(clock, dict):
+        offset = clock.get('offset')
+        if isinstance(offset, int) and abs(offset) <= 3000:
+            now += offset
+    rows = recent_bars(db, snapshot, symbol, frame, limit, now)
+    candles = [candle_fields(row) for row in rows if isinstance(row, list) and len(row) >= 7]
+    boundary = frame_start(frame, now)
+    width = WIDTH[frame.removeprefix('spot_')]
+    gap = any(b['openMs']-a['openMs'] != width for a, b in zip(candles, candles[1:]))
+    if db and candles and candles[-1]['closeMs']+1 != boundary:
+        gap = True
+    # Never infer a close when an in-progress row expires. Only the collector can
+    # promote an exchange-confirmed close into the separate historical series.
+    live = tick = None
+    delayed = False
+    if frame in WIDTH:
+        tick = tick_size(db, symbol, snapshot)
+        updated, row = latest_row(db, symbol, 'kline_'+frame)
+        if updated and isinstance(row, list) and len(row) >= 7:
+            delayed = not -5000 <= now-updated < 15000
+            if not delayed and row[0] == boundary and row[6] == boundary+width-1:
+                live = dict(candle_fields(row), updated=updated)
+    return dict(symbol=symbol, frame=frame, source='database' if db else 'snapshot', candles=candles,
+                serverTime=now, live=live, tickSize=tick, gap=gap, delayed=delayed)
+
+
 def candle_rows(symbol, frame='5m', limit=120, data=DEFAULT_DATA):
     if not SYMBOL.fullmatch(symbol) or frame not in FRAMES:
         raise ValueError('invalid candle request')
@@ -374,12 +422,7 @@ def candle_rows(symbol, frame='5m', limit=120, data=DEFAULT_DATA):
         if symbol not in discover_symbols(data, db, now):
             raise FileNotFoundError(symbol)
         snapshot = archived_snapshot(data/'klines'/symbol) if db is None else {}
-        payloads = recent_bars(db, snapshot, symbol, frame, limit, now)
-        source = 'database' if db else 'snapshot'
-        candles = [{'openMs': row[0], 'open': row[1], 'high': row[2], 'low': row[3],
-                    'close': row[4], 'volume': row[5], 'closeMs': row[6]}
-                   for row in payloads if isinstance(row, list) and len(row) >= 7]
-        return {'symbol': symbol, 'frame': frame, 'source': source, 'candles': candles}
+        return chart_data(db, snapshot, symbol, frame, limit, now)
     finally:
         if db is not None:
             db.close()
@@ -537,10 +580,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             match = re.fullmatch(r'/api/symbols/([A-Z0-9]+USDT)', request.path)
             if match:
                 return self.send_json(symbol_detail(match.group(1), self.data_dir))
-            match = re.fullmatch(r'/api/symbols/([A-Z0-9]+USDT)/candles', request.path)
+            match = re.fullmatch(r'/api/symbols/([A-Z0-9]+USDT)/candles(/stream)?', request.path)
             if match:
                 params = parse_qs(request.query)
                 frame = params.get('frame', ['5m'])[0]
+                if match.group(2):
+                    return self.candle_stream(match.group(1), frame)
                 limit = params.get('limit', ['120'])[0]
                 return self.send_json(candle_rows(match.group(1), frame, limit, self.data_dir))
             if request.path.startswith('/api/'):
@@ -552,6 +597,45 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_error_json(HTTPStatus.BAD_REQUEST, 'invalid request')
         except (OSError, sqlite3.Error):
             self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, 'market data not ready')
+
+    def candle_stream(self, symbol, frame):
+        if not SYMBOL.fullmatch(symbol) or frame not in WIDTH:
+            raise ValueError('invalid candle stream')
+        db = open_database(self.data_dir)
+        if db is None:
+            raise FileNotFoundError('database')
+        try:
+            if symbol not in discover_symbols(self.data_dir, db, now_ms()):
+                raise FileNotFoundError(symbol)
+            self.send_response(HTTPStatus.OK)
+            self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store, no-transform')
+            self.send_header('X-Accel-Buffering', 'no')
+            self.end_headers()
+            if self.command == 'HEAD':
+                return
+            session = self.session()
+            previous, heartbeat = None, 0
+            try:
+                while self.server.sessions.valid(session, host=self.host):
+                    # Get an atomic snapshot, releasing it *before* network I/O and
+                    # sleeps so a long-lived tab cannot keep the WAL from checkpointing.
+                    if not db.in_transaction:
+                        db.execute('BEGIN')
+                    payload = chart_data(db, {}, symbol, frame, 2, now_ms())
+                    db.rollback()
+                    state = (payload['candles'], payload['live'], payload['gap'], payload['tickSize'], payload['delayed'])
+                    if state != previous or time.monotonic() >= heartbeat:
+                        message = json.dumps(payload, separators=(',', ':'), allow_nan=False)
+                        self.wfile.write(f'data: {message}\n\n'.encode())
+                        previous, heartbeat = state, time.monotonic()+5
+                    if select.select([self.connection], [], [], 0.5)[0]:
+                        break  # Client disconnected or left this view.
+            except (OSError, sqlite3.Error, ValueError):
+                # Headers are already sent. EventSource retries a dropped stream.
+                return
+        finally:
+            db.close()
 
     def post_route(self, request):
         if request.path == '/api/version':

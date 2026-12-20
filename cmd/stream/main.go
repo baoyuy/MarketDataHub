@@ -14,6 +14,13 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const (
+	futuresPublic = "wss://fstream.binance.com/public/stream?streams="
+	futuresMarket = "wss://fstream.binance.com/market/stream?streams="
+	spotMarket    = "wss://stream.binance.com:443/stream?streams="
+	maxURLBytes   = 4096
+)
+
 type envelope struct {
 	Stream string          `json:"stream"`
 	Data   json.RawMessage `json:"data"`
@@ -25,7 +32,37 @@ type event struct {
 	Data   json.RawMessage `json:"data"`
 }
 
-func feed(ctx context.Context, endpoint string, spot bool, updates chan<- event) error {
+func streamURLs(symbols []string) []string {
+	var endpoints []string
+	add := func(base string, streams ...string) {
+		var endpoint strings.Builder
+		for _, symbol := range symbols {
+			prefix := strings.ToLower(symbol) + "@"
+			names := prefix + strings.Join(streams, "/"+prefix)
+			if endpoint.Len()+1+len(names) > maxURLBytes {
+				endpoints = append(endpoints, endpoint.String())
+				endpoint.Reset()
+			}
+			if endpoint.Len() == 0 {
+				endpoint.WriteString(base)
+			} else {
+				endpoint.WriteByte('/')
+			}
+			endpoint.WriteString(names)
+		}
+		if endpoint.Len() > 0 {
+			endpoints = append(endpoints, endpoint.String())
+		}
+	}
+	add(futuresPublic, "bookTicker", "depth20@500ms")
+	add(futuresMarket, "ticker", "markPrice@1s", "kline_1m", "aggTrade", "forceOrder")
+	add(spotMarket, "bookTicker", "depth20@1000ms", "ticker", "kline_1m", "aggTrade")
+	add(futuresMarket, "kline_5m", "kline_15m", "kline_30m", "kline_1h", "kline_2h",
+		"kline_4h", "kline_6h", "kline_12h", "kline_1d", "kline_1w")
+	return endpoints
+}
+
+func feed(ctx context.Context, endpoint string, spot bool, idleTimeout time.Duration, updates chan<- event) error {
 	connection, response, err := websocket.DefaultDialer.DialContext(ctx, endpoint, nil)
 	if err != nil {
 		if response != nil {
@@ -34,9 +71,13 @@ func feed(ctx context.Context, endpoint string, spot bool, updates chan<- event)
 		return err
 	}
 	defer connection.Close()
+	stop := context.AfterFunc(ctx, func() { connection.Close() })
+	defer stop()
 	connection.SetReadLimit(2 << 20)
 	for {
-		connection.SetReadDeadline(time.Now().Add(25 * time.Second))
+		if err := connection.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
+			return err
+		}
 		var message envelope
 		if err := connection.ReadJSON(&message); err != nil {
 			return err
@@ -57,17 +98,16 @@ func feed(ctx context.Context, endpoint string, spot bool, updates chan<- event)
 	}
 }
 
-func reconnect(ctx context.Context, base string, symbols []string, streams []string, updates chan<- event) {
-	var names []string
-	for _, symbol := range symbols {
-		for _, stream := range streams {
-			names = append(names, strings.ToLower(symbol)+"@"+stream)
-		}
-	}
+func reconnect(ctx context.Context, endpoint string, idleTimeout time.Duration, updates chan<- event) {
+	base, _, _ := strings.Cut(endpoint, "?")
+	spot := strings.HasPrefix(endpoint, spotMarket)
 	delay := time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
-		err := feed(ctx, base+strings.Join(names, "/"), strings.Contains(base, "//stream."), updates)
+		err := feed(ctx, endpoint, spot, idleTimeout, updates)
+		if ctx.Err() != nil {
+			return
+		}
 		if time.Since(start) > time.Minute {
 			delay = time.Second
 		}
@@ -95,10 +135,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	updates := make(chan event, 16384)
-	go reconnect(ctx, "wss://fstream.binance.com/public/stream?streams=", symbols, []string{"bookTicker", "depth20@500ms"}, updates)
-	go reconnect(ctx, "wss://fstream.binance.com/market/stream?streams=", symbols, []string{"ticker", "markPrice@1s", "kline_1m", "aggTrade", "forceOrder"}, updates)
-	go reconnect(ctx, "wss://stream.binance.com:443/stream?streams=", symbols,
-		[]string{"bookTicker", "depth20@1000ms", "ticker", "kline_1m", "aggTrade"}, updates)
+	for _, endpoint := range streamURLs(symbols) {
+		go reconnect(ctx, endpoint, 25*time.Second, updates)
+	}
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	output := json.NewEncoder(os.Stdout)

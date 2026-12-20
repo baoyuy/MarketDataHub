@@ -21,7 +21,10 @@ from indicators import MINUTE, closed, technicals, validate_bars
 
 DATA = Path(os.environ.get('MDH_DATA_DIR', ROOT/'data'))
 DAY = 1440*MINUTE
-WIDTH = {name: minutes*MINUTE for name, minutes in dict(public.INTERVALS, **{'1m': 1}).items()}
+# Chart intervals are a superset of the fixed research/forecast inputs.
+WIDTH = {name: minutes*MINUTE for name, minutes in {
+    '1m': 1, **public.INTERVALS, '30m': 30, '2h': 120, '6h': 360, '12h': 720, '1w': 7*1440,
+}.items()}
 CORE = ('BTCUSDT', 'ETHUSDT', 'SOLUSDT')
 WATCH = ('XRPUSDT', 'DOGEUSDT', 'BNBUSDT')
 DEFAULT_WATCH = CORE+WATCH
@@ -32,6 +35,14 @@ DERIVATIVES = ('openInterestHist', 'takerlongshortRatio', *public.RATIOS)
 
 def now_ms():
     return time.time_ns()//1_000_000
+
+
+def frame_start(frame, timestamp):
+    unit = frame.removeprefix('spot_')
+    width = WIDTH[unit]
+    # The Unix epoch was a Thursday; Binance weeks start on Monday 00:00 UTC.
+    origin = 4*DAY if unit == '1w' else 0
+    return timestamp-(timestamp-origin) % width
 
 
 def encode(value):
@@ -184,18 +195,22 @@ def sample(db, symbol, name, timestamp, payload):
 
 def save_bars(db, symbol, frame, bars, now):
     width = WIDTH[frame.removeprefix('spot_')]
-    complete = [bar for bar in bars if bar[6] < now//width*width]
+    cutoff = frame_start(frame, now)
+    complete = [bar for bar in bars if bar[6] < cutoff]
     if not complete:
         return 0
     end = complete[-1][6]+1
-    if end % width:
+    if frame_start(frame, end) != end:
         raise ValueError('非标准K线时间')
     validate_bars(complete, width, end)
-    db.executemany('INSERT OR REPLACE INTO candles VALUES(?,?,?,?)',
-                   ((symbol, frame, bar[0], encode(bar)) for bar in complete))
     market = 'spot' if frame.startswith('spot_') else 'futures'
     for bar in complete:
-        queue_event(db, 'candle', market, symbol, frame, bar[0], now, bar, content_key(bar[0], bar))
+        # A REST check of an already archived WS close must not re-archive it.
+        changed = db.execute('''INSERT INTO candles VALUES(?,?,?,?) ON CONFLICT(symbol,frame,opened)
+                                DO UPDATE SET payload=excluded.payload WHERE candles.payload<>excluded.payload''',
+                             (symbol, frame, bar[0], encode(bar)))
+        if changed.rowcount:
+            queue_event(db, 'candle', market, symbol, frame, bar[0], now, bar, content_key(bar[0], bar))
     return len(complete)
 
 

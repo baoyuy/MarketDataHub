@@ -3,8 +3,10 @@
 const byId = (id) => document.getElementById(id);
 const chart = marketChart();
 const units = ['15m', '1h', '4h'];
+const frames = [...document.querySelectorAll('[data-frame]')].map((button) => button.dataset.frame);
+const coverageFrames = [...frames, 'spot_1m', 'spot_5m'];
 const state = { symbols: [], symbol: '', frame: '15m', side: 'both', view: 'market', detail: null, usage: 'days' };
-let activeRequest;
+let activeRequest, feed;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -17,7 +19,11 @@ function valueOf(input) {
   return input == null || input === '' || !Number.isFinite(Number(input)) ? null : Number(input);
 }
 
-function digits(value) {
+function digits(value, tickSize) {
+  if (valueOf(tickSize) > 0) {
+    const [amount, exponent] = Number(tickSize).toExponential().split('e');
+    return Math.min(20, Math.max(0, (amount.split('.')[1]?.length || 0) - Number(exponent)));
+  }
   if (value >= 1000) return 2;
   if (value >= 1) return value >= 100 ? 2 : 4;
   return value > 0 ? Math.min(10, 4 - Math.floor(Math.log10(value))) : 2;
@@ -26,6 +32,14 @@ function digits(value) {
 function price(value, precision = digits(value)) {
   if (valueOf(value) == null) return '—';
   return Number(value).toLocaleString('en-US', { minimumFractionDigits: precision, maximumFractionDigits: precision });
+}
+
+function quotePrice(quote, field = 'lastPrice') {
+  return price(quote[field], digits(quote[field], quote.tickSize));
+}
+
+function frameLabel(frame) {
+  return frame.replace('spot_', '现货 ').replace(/[dw]$/, (suffix) => suffix.toUpperCase());
 }
 
 function compact(value) {
@@ -92,7 +106,7 @@ function renderList() {
     button.dataset.symbol = item.symbol;
     button.setAttribute('aria-pressed', String(item.symbol === state.symbol));
     button.setAttribute('aria-label', item.symbol);
-    button.append(asset(item.symbol), sparkline(item), element('span', price(item.quote.lastPrice)),
+    button.append(asset(item.symbol), sparkline(item), element('span', quotePrice(item.quote), 'last-price'),
       element('span', percent(item.quote.changePct), `delta ${side(item.quote.changePct)}`));
     return button;
   }));
@@ -105,28 +119,40 @@ function renderPicker() {
   byId('matches').replaceChildren(...matches.map((item) => {
     const button = element('button');
     button.dataset.symbol = item.symbol;
-    button.append(asset(item.symbol), element('span', price(item.quote.lastPrice)),
+    button.append(asset(item.symbol), element('span', quotePrice(item.quote)),
       element('span', percent(item.quote.changePct), side(item.quote.changePct)));
     return button;
   }));
   if (!matches.length) byId('matches').append(element('p', '未找到匹配的合约', 'placeholder'));
 }
 
+function renderLastPrice() {
+  const {quote} = state;
+  if (!quote) return;
+  const last = feed?.live?.close ?? quote.lastPrice;
+  const text = price(last, digits(last, feed?.tickSize ?? quote.tickSize));
+  byId('price').textContent = text;
+  for (const node of document.querySelectorAll('.watch-row[aria-pressed=true] .last-price, .midpoint .last-price')) {
+    node.textContent = text;
+  }
+}
+
 function renderTicker(item) {
   const quote = item.quote;
+  state.quote = quote;
   const base = item.symbol.slice(0, -4);
   byId('error').hidden = true;
   byId('coin').replaceChildren(tokenIcon(base));
   byId('pair').textContent = `${base}/USDT`;
-  byId('price').textContent = price(quote.lastPrice);
+  renderLastPrice();
   const change = byId('change');
   change.className = side(quote.changePct);
   change.replaceChildren();
   if (change.className) change.append(icon(change.className));
   change.append(percent(quote.changePct), element('small', '24h'));
-  byId('mark').textContent = price(quote.markPrice);
-  byId('high').textContent = price(quote.highPrice);
-  byId('low').textContent = price(quote.lowPrice);
+  byId('mark').textContent = quotePrice(quote, 'markPrice');
+  byId('high').textContent = quotePrice(quote, 'highPrice');
+  byId('low').textContent = quotePrice(quote, 'lowPrice');
   byId('turnover').textContent = compact(quote.quoteVolume);
   byId('turnover').title = price(quote.quoteVolume, 2);
   byId('funding').textContent = quote.fundingRate == null ? '—' : percent(100 * quote.fundingRate, 4);
@@ -143,7 +169,7 @@ function renderTicker(item) {
   byId('mode').textContent = archived ? '历史快照' : current ? '实时行情' : quote.updated ? '行情延迟' : '等待行情';
   byId('updated').textContent = archived ? timeText(quote.updated) : timeText(quote.updated).slice(-8);
   byId('updated').title = `报价时间 ${timeText(quote.updated, true)} UTC+8`;
-  byId('data-note').textContent = `币安 USDT 永续 · ${byId('mode').textContent} ${timeText(quote.updated, true)} UTC+8 · 每 15 秒刷新`;
+  byId('data-note').textContent = `币安 USDT 永续 · ${byId('mode').textContent} ${timeText(quote.updated, true)} UTC+8 · 概览每 15 秒刷新`;
   if (warning) showError('行情尚未就绪或已过期，当前展示最近一次记录。请查看系统状态。');
 }
 
@@ -165,6 +191,7 @@ function renderBook() {
     return;
   }
   const count = state.side === 'both' ? 5 : 10;
+  const priceDigits = digits(quote.lastPrice, quote.tickSize);
   const quantityDigits = Number(quote.lastPrice) >= 1000 ? 3 : 2;
   function levels(name) {
     let total = 0;
@@ -181,14 +208,14 @@ function renderBook() {
     const node = element('div', null, 'level');
     node.style.setProperty('--size', `${100 * item.total / largest}%`);
     node.style.setProperty('--side', `var(--${tone})`);
-    node.append(element('span', price(item.value)), element('span', price(item.quantity, quantityDigits)),
+    node.append(element('span', price(item.value, priceDigits)), element('span', price(item.quantity, quantityDigits)),
       element('span', price(item.total, quantityDigits)));
     return node;
   }
   const spread = Number(depth.asks[0][0]) - Number(depth.bids[0][0]);
   const middle = element('div', null, 'midpoint');
-  middle.append(element('span', price(quote.lastPrice), side(quote.changePct)),
-    element('span', `价差 ${price(spread, digits(quote.lastPrice))}`, 'meta'));
+  middle.append(element('span', quotePrice(quote), `last-price ${side(quote.changePct)}`),
+    element('span', `价差 ${price(spread, priceDigits)}`, 'meta'));
   const ratio = 100 * bids.total / (asks.total + bids.total);
   const balance = element('div', null, 'balance');
   balance.title = `最优 ${count} 档买卖数量占比`;
@@ -199,6 +226,7 @@ function renderBook() {
   book.append(middle);
   if (state.side !== 'asks') book.append(...bids.rows.map((item) => row(item, 'up')));
   book.append(balance);
+  renderLastPrice();
 }
 
 function accuracyText(stats) {
@@ -221,10 +249,11 @@ function renderPerformance(periods) {
   const grid = element('div', null, 'performance');
   for (const period of periods) {
     const button = element('button');
-    button.title = `${timeText(period.closedAt)} 收盘 · 查看 ${period.frame} 图表`;
-    button.append(element('span', period.frame, 'meta'),
+    const label = frameLabel(period.frame);
+    button.title = `${timeText(period.closedAt)} 收盘 · 查看 ${label} 图表`;
+    button.append(element('span', label, 'meta'),
       element('strong', percent(period.changePct), side(period.changePct)),
-      sparkline(period, `${period.frame} 历史收盘价`));
+      sparkline(period, `${label} 历史收盘价`));
     button.addEventListener('click', () => {
       document.querySelector(`[data-frame="${period.frame}"]`).click();
       byId('chart-panel').scrollIntoView({ block: 'nearest' });
@@ -413,7 +442,7 @@ function renderSystem(data) {
   byId('coverage').replaceChildren(...data.symbols.map((item) => {
     const row = element('tr');
     row.append(element('td', item.symbol), element('td', timeText(item.quote.updated)));
-    for (const frame of ['1m', '5m', '15m', '1h', '4h', '1d', 'spot_1m', 'spot_5m']) {
+    for (const frame of coverageFrames) {
       row.append(element('td', item.coverage[frame]?.count?.toLocaleString('en-US') ?? '—'));
     }
     return row;
@@ -442,13 +471,133 @@ function showError(message) {
   byId('error').hidden = false;
 }
 
+function candleStatus(name, text) {
+  const status = byId('candle-status');
+  if (status.textContent === text && status.dataset.state === name) return;
+  status.dataset.state = name;
+  status.textContent = text;
+}
+
+function resetCandles() {
+  feed?.stream?.close();
+  clearTimeout(feed?.reconnect);
+  clearTimeout(feed?.heartbeat);
+  clearTimeout(feed?.clock);
+  feed = null;
+  byId('countdown').hidden = byId('candle-gap').hidden = true;
+  candleStatus('loading', '正在读取');
+  chart.showNote('正在读取 K 线…');
+  renderLastPrice();
+}
+
+function countdownText(ms) {
+  const seconds = Math.ceil(ms / 1000);
+  const days = Math.floor(seconds / 86400);
+  const parts = [Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60, seconds % 60];
+  return (days ? `${days}天 ` : '') + parts.map((part) => String(part).padStart(2, '0')).join(':');
+}
+
+function renderCandles(clockOnly = false) {
+  clearTimeout(feed.clock);
+  const timer = byId('countdown');
+  let delay = feed.delay || (feed.delayed ? '行情延迟' : '');
+  if (feed.live) {
+    const now = feed.serverTime + (performance.now() - feed.receivedAt);
+    const left = feed.live.closeMs + 1 - now;
+    const fresh = feed.live.updated + 15000 - now;
+    if (left > 0 && fresh > 0) {
+      const text = countdownText(left);
+      if (timer.textContent !== text) timer.textContent = text;
+      feed.clock = setTimeout(() => renderCandles(true), Math.ceil(Math.min(left % 1000 || 1000, fresh)));
+      if (clockOnly) return;
+    } else {
+      feed.live = null;
+      if (left > 0) delay ||= '行情延迟';
+    }
+  }
+  const {closed, live, source} = feed;
+  timer.hidden = !live;
+  byId('candle-gap').hidden = !feed.gap;
+  if (source === 'snapshot') candleStatus('history', '历史快照');
+  else if (delay) candleStatus('delayed', delay);
+  else if (live) candleStatus('live', '实时 · 未收盘');
+  else candleStatus('waiting', '等待实时 K 线');
+  const tickSize = feed.tickSize ?? state.quote?.tickSize;
+  const precision = digits(live?.close ?? state.quote?.lastPrice ?? closed.at(-1)?.close, tickSize);
+  chart.update(`${state.symbol}/${state.frame}`, live ? [...closed, live] : closed, (value) => price(value, precision), tickSize);
+  renderLastPrice();
+}
+
+function connectCandles() {
+  if (document.hidden || state.view !== 'market' || feed?.source !== 'database' || feed.stream) return;
+  let stream;
+  try {
+    stream = new EventSource(`/api/symbols/${state.symbol}/candles/stream?frame=${state.frame}`);
+  } catch {
+    feed.delay = '定时刷新';
+    return;
+  }
+  feed.stream = stream;
+  function reconnect() {
+    if (feed?.stream !== stream) return;
+    stream.close();
+    feed.stream = null;
+    clearTimeout(feed.heartbeat);
+    feed.delay = '推送中断';
+    candleStatus('delayed', feed.delay);
+    feed.reconnect = setTimeout(connectCandles, 3000);
+  }
+  stream.onerror = reconnect;
+  stream.onmessage = (event) => {
+    if (feed?.stream !== stream) return;
+    let payload;
+    try { payload = JSON.parse(event.data); } catch { return reconnect(); }
+    clearTimeout(feed.heartbeat);
+    feed.heartbeat = setTimeout(reconnect, 15000);
+    receiveCandles(payload, true);
+  };
+  feed.heartbeat = setTimeout(reconnect, 15000);
+}
+
+function receiveCandles(payload, streamed = false) {
+  if (document.hidden || state.view !== 'market' || payload.symbol !== state.symbol || payload.frame !== state.frame) return;
+  if (feed?.source !== payload.source) {
+    if (feed) resetCandles();
+    feed = { source: payload.source, closed: [] };
+    if (feed.source === 'database') connectCandles();
+  }
+  const older = payload.serverTime < feed.serverTime || payload.live?.updated < feed.live?.updated
+    || (!streamed && payload.serverTime === feed.serverTime && feed.stream != null);
+  if (older && streamed) return;
+  const history = streamed ? feed.closed : payload.candles;
+  const tail = streamed ? payload.candles : older ? feed.closed.slice(-2) : [];
+  const merged = new Map([...history, ...tail].map((row) => [row.openMs, row]));
+  feed.closed = [...merged.values()].sort((first, second) => first.openMs - second.openMs).slice(-400);
+  // A tail update can repair a missing close, but must not hide an older gap.
+  feed.gap = (older ? feed.gap : payload.gap) || feed.closed.some((row, index) =>
+    index > 0 && row.openMs !== feed.closed[index - 1].closeMs + 1);
+  if (!older) {
+    feed.serverTime = payload.serverTime;
+    feed.receivedAt = payload.receivedAt ?? performance.now();
+    feed.tickSize = payload.tickSize;
+    feed.delayed = payload.delayed;
+    if (streamed) feed.delay = '';
+    const live = payload.source === 'database' && payload.live;
+    feed.live = live && live.openMs > (feed.closed.at(-1)?.openMs ?? -1) ? live : null;
+  }
+  renderCandles();
+}
+
 function view() {
   return ['#forecasts', '#system'].includes(location.hash) ? location.hash.slice(1) : 'market';
 }
 
 function navigate() {
   state.view = view();
-  if (state.view !== 'market' && byId('chart-panel').classList.contains('expanded')) expand();
+  if (state.view !== 'market') {
+    resetCandles();
+    if (byId('chart-panel').classList.contains('expanded')) expand();
+  }
   for (const anchor of document.querySelectorAll('nav a')) {
     if (anchor.hash === `#${state.view}`) {
       anchor.setAttribute('aria-current', 'page');
@@ -472,6 +621,11 @@ async function request(path, signal) {
   if (response.status === 401) location.replace('/login');
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
+}
+
+async function requestHistory(path, signal) {
+  const payload = await request(`${path}/candles?frame=${state.frame}&limit=400`, signal);
+  return { ...payload, receivedAt: performance.now() };
 }
 
 async function mutate(path, options) {
@@ -513,27 +667,27 @@ async function refresh() {
       if (state.view === 'system') renderSystem(overview);
       return;
     }
-    renderTicker(current);
+    if (feed && current.quote.source !== feed.source) resetCandles();
     renderList();
-    const key = `${state.symbol}/${state.frame}`;
+    renderTicker(current);
     const path = `/api/symbols/${state.symbol}`;
     const [detail, history] = await Promise.all([
       request(path, controller.signal),
-      state.view === 'market' ? request(`${path}/candles?frame=${state.frame}&limit=400`, controller.signal) : null
+      state.view === 'market' ? requestHistory(path, controller.signal) : null
     ]);
     if (controller.signal.aborted) return;
     state.detail = detail;
     renderTicker(detail);
     renderForecasts();
     if (history) {
-      const precision = digits(detail.quote.lastPrice ?? history.candles.at(-1)?.close);
-      chart.update(key, history.candles, (value) => price(value, precision));
+      receiveCandles(history);
       renderBook();
     }
   } catch (error) {
-    if (controller !== activeRequest) return;
+    if (controller !== activeRequest || document.hidden) return;
     byId('status').className = 'badge down';
     byId('mode').textContent = '刷新失败';
+    if (!feed) candleStatus('error', '读取失败');
     if (!byId('chart-note').hidden) chart.showNote('行情读取失败，请稍后重试');
     byId('empty-title').textContent = '暂时无法读取行情';
     byId('empty-note').textContent = '请检查服务，页面会自动重试。';
@@ -546,8 +700,9 @@ async function refresh() {
 
 function setSymbol(symbol) {
   state.symbol = symbol;
+  state.quote = null;
   state.detail = null;
-  chart.showNote('正在读取 K 线…');
+  resetCandles();
   byId('forecast-summary').replaceChildren();
   byId('records').replaceChildren();
   byId('scores').replaceChildren();
@@ -562,8 +717,8 @@ function choose(event) {
   const item = state.symbols.find((entry) => entry.symbol === button.dataset.symbol);
   if (!item || item.symbol === state.symbol) return;
   setSymbol(item.symbol);
-  renderTicker(item);
   renderList();
+  renderTicker(item);
   refresh();
 }
 
@@ -599,9 +754,10 @@ function wireSwitch(key, callback) {
   }));
 }
 
+byId('coverage-head').append(...coverageFrames.map((frame) => element('th', frameLabel(frame))));
 wireSwitch('side', renderBook);
 wireSwitch('usage', renderUsage);
-wireSwitch('frame', () => { chart.showNote('正在读取 K 线…'); refresh(); });
+wireSwitch('frame', () => { resetCandles(); refresh(); });
 byId('refresh').addEventListener('click', refresh);
 byId('choose').addEventListener('click', openPicker);
 byId('search').addEventListener('click', openPicker);
@@ -652,6 +808,11 @@ byId('theme').addEventListener('click', () => {
 });
 try { toggleTheme(localStorage.getItem('mdh-theme') === 'light'); } catch {}
 window.addEventListener('hashchange', navigate);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    activeRequest?.abort();
+    resetCandles();
+  } else refresh();
+});
 setInterval(() => { if (!document.hidden && !byId('refresh').disabled) refresh(); }, 15000);
 navigate();

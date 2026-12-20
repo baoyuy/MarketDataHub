@@ -139,8 +139,18 @@ dd { margin-top: 6px; font-weight: 550; font-size: 15px; overflow-wrap: anywhere
 .panel-heading, .toolbar { justify-content: space-between; padding: 0 var(--pad); min-height: 58px; gap: 12px }
 h1, h2 { font-size: 16px; line-height: 1.4; font-weight: 610; gap: 9px }
 h1 i svg, h2 i svg { width: 20px; height: 20px }
-.toolbar { justify-content: flex-start; border-bottom: 1px solid var(--rule); min-height: 62px; gap: 20px }
-.toolbar h2 { border-right: 1px solid var(--line); padding-right: 20px }
+.chart-panel { container-type: inline-size }
+.toolbar { display: grid; grid-template-columns: auto 1fr auto; gap: 10px 15px; border-bottom: 1px solid var(--rule); padding-block: 15px 10px }
+.toolbar h2 { border-right: 1px solid var(--line); padding-right: 15px }
+.candle-info { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 14px; color: var(--muted); font-size: 12px }
+#candle-status { display: flex; align-items: center; gap: 7px; font-weight: 550 }
+#candle-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
+#candle-status[data-state=live] { color: var(--up) }
+#candle-status:is([data-state=waiting], [data-state=delayed], [data-state=error]) { color: var(--amber) }
+#countdown { font-weight: 550; color: var(--text) }
+#countdown::before { content: "距收盘"; margin-right: 6px; color: var(--muted); font-weight: 400 }
+.candle-zone { margin-left: auto }
+#frames { grid-column: 1 / 3 }
 .switch { gap: 3px }
 .switch button, .indicator { min-width: 37px; height: 30px; font-weight: 550; padding: 0 9px; font-size: 13px; color: var(--secondary) }
 .switch button[aria-pressed=true] { background: var(--tint); color: var(--accent) }
@@ -252,6 +262,8 @@ body:has(.expanded), body:has(dialog[open]) { overflow: hidden }
 #usage-table progress::-webkit-progress-value { background: var(--accent) }
 #usage-table progress::-moz-progress-bar { background: var(--accent) }
 .table-wrap { overflow-x: auto }
+.coverage-table :is(th, td) { padding-inline: clamp(10px, 1.2vw, var(--pad)) }
+.coverage-table :is(th, td):first-child { position: sticky; left: 0; background: var(--panel); border-right: 1px solid var(--rule) }
 table { width: 100%; text-align: right; border-spacing: 0; white-space: nowrap; font-size: 13px }
 th, td { padding: 15px var(--pad); border-block-start: 1px solid var(--rule); font-weight: 500 }
 th { color: var(--muted); font-size: 12px; background: color-mix(in srgb, var(--bg) 38%, var(--panel)) }
@@ -278,8 +290,6 @@ footer a:hover { text-decoration: underline }
   .container { width: calc(100% - 40px) }
   .ticker, .instrument { gap: 20px }
   .quotes { padding-left: 20px }
-  .toolbar { gap: 10px }
-  .toolbar h2 { padding-right: 11px }
   .chart-options { gap: 8px }
   .types { padding: 0 8px }
   #frames button { padding: 0 7px; min-width: 34px }
@@ -294,7 +304,6 @@ footer a:hover { text-decoration: underline }
   .instrument { gap: 14px }
   .quotes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 16px }
   dd { margin-top: 2px; font-size: 14px }
-  .toolbar h2 { display: none }
   .forecast-grid { grid-template-columns: 1fr 1.15fr; row-gap: 18px }
   .forecast-grid > div:last-child { grid-column: 1/-1; border: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 12px }
   .forecast-grid > div:last-child .reading { font-size: 17px; margin: 0 }
@@ -306,7 +315,6 @@ footer a:hover { text-decoration: underline }
   .workspace { grid-template-columns: minmax(0, 1fr) }
   aside { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start }
   #symbols { max-height: 350px }
-  .toolbar h2 { display: flex }
   .forecast-grid { grid-template-columns: 1fr 1.2fr 1.05fr }
   .forecast-grid > div:last-child { grid-column: auto; display: block; border-left: 1px solid var(--line) }
   .forecast-grid > div:last-child .reading { margin: 9px 0; font-size: 22px }
@@ -337,8 +345,6 @@ footer a:hover { text-decoration: underline }
   .quotes { border: 0; padding: 0; gap: 12px 4px; grid-template-columns: 1.12fr 1fr .94fr }
   .quotes > div:nth-child(3n) { text-align: right }
   .quotes > div:nth-child(3n+2) { text-align: center }
-  .toolbar { min-height: 52px }
-  .toolbar h2 { display: none }
   .plot { height: 370px; margin: 0 5px 5px 7px }
   .health, .scores, aside { grid-template-columns: 1fr }
   .watch-columns, .watch-row { grid-template-columns: 1.12fr .8fr 1fr .97fr }
@@ -373,9 +379,8 @@ footer a:hover { text-decoration: underline }
   dt small { font-size: 10px }
   #price { font-size: 23px }
   dd { font-size: 13px }
-  .toolbar, .switch, .chart-options { gap: 2px }
-  .toolbar { padding: 0 8px }
-  #frames button, .indicator { min-width: 29px; padding: 0 5px; height: 34px; font-size: 12px }
+  .switch, .chart-options { gap: 2px }
+  .indicator { min-width: 29px; padding: 0 5px; height: 34px; font-size: 12px }
   .types { padding: 0 3px; margin: 0 2px }
   .types button { padding: 0 3px; min-width: 26px; height: 34px }
   .plot { display: flex; flex-direction: column; height: 380px }
@@ -407,12 +412,26 @@ footer a:hover { text-decoration: underline }
   .container { width: calc(100% - 14px) }
   .brand { font-size: 16px }
   dt small { display: none }
-  .toolbar { padding: 0 4px }
-  #frames button, .indicator { min-width: 26px; padding: 0 3px }
+  .indicator { min-width: 26px; padding: 0 3px }
   .types { margin: 0; padding: 0 }
   #price { font-size: 20px }
   .pair-title strong { font-size: 16px }
   .asset .coin { display: none }
   nav a { gap: 4px }
   .forecast-grid > div:last-child .breakdown { justify-content: space-between }
+}
+@container (width < 740px) {
+  .toolbar { grid-template-columns: 1fr auto; gap: 5px 10px; padding-block: 9px }
+  .toolbar h2, .candle-zone { display: none }
+  .candle-info { grid-column: 1 }
+  .chart-options { grid-area: 1 / 2 }
+  #frames { justify-content: space-between }
+  #frames button { flex: 1; min-width: 0; padding: 0; height: 34px }
+}
+@container (width < 460px) {
+  .toolbar { padding: 6px 7px; column-gap: 4px }
+  .candle-info { padding-left: 5px; column-gap: 8px; font-size: 11px }
+  #countdown::before { display: none }
+  #frames { gap: 2px; flex-wrap: wrap }
+  #frames button { flex-basis: 15%; font-size: 12px; height: 36px }
 }
