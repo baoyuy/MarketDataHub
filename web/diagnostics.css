@@ -9,10 +9,12 @@
 #diag-measures div+div { border-top:1px solid var(--rule) }
 #diag-measures span { text-align:left }
 #quality-center #diag-measures progress { width:100%; color:var(--accent) }
-#diag-summary { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; padding-inline:var(--pad) }
-#diag-summary div { padding:12px; border-radius:9px; background:var(--elevated) }
-#diag-summary dd { font-size:20px; line-height:1.3; margin:5px 0 }
-#diag-summary dt { white-space:normal }
+:is(#diag-summary,#diag-origins) { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; padding-inline:var(--pad) }
+#diag-origins { grid-template-columns:repeat(5,minmax(0,1fr)) }
+:is(#diag-summary,#diag-origins) div { padding:12px; border-radius:9px; background:var(--elevated) }
+:is(#diag-summary,#diag-origins) dd { font-size:20px; line-height:1.3; margin:5px 0 }
+:is(#diag-summary,#diag-origins) dt { white-space:normal }
+#diag-origins div:last-child { background:var(--tint) }
 #qc-diagnostics .diag-chart { padding:14px var(--pad) 0 }
 #qc-diagnostics :is(.diag-tools,#diag-axis) { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
 #diag-plot { height:100px; margin-block:12px 6px; display:flex; align-items:flex-end; gap:1px; cursor:crosshair; touch-action:pan-y;
@@ -25,14 +27,15 @@
   #qc-diagnostics .diag-grade { display:flex; justify-content:center; align-items:center; padding:10px 4px }
   #diag-gauge { width:106px; flex:none }
   #diag-gauge strong { font-size:24px }
-  #diag-summary { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  :is(#diag-summary,#diag-origins) { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #diag-origins div:last-child { grid-column:1 / -1 }
 }
 @media(max-width:560px) {
   #diag-measures div { grid-template-columns:1fr auto; gap:4px 9px }
   #diag-measures strong { grid-column:2; grid-row:1 }
   #diag-measures small { max-width:46vw }
-  #diag-summary div { padding:9px }
-  #diag-summary dd { font-size:16px }
+  :is(#diag-summary,#diag-origins) div { padding:9px }
+  :is(#diag-summary,#diag-origins) dd { font-size:16px }
   #diag-axis span:nth-child(2) { display:none }
   #diag-plot { gap:0 }
   #diag-plot span { border-radius:0 }

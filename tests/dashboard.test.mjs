@@ -666,7 +666,11 @@ test('versions: logout stays available without the updater and reports errors be
   });
   await page.goto(url);
   await page.locator('#version-toggle').click();
-  await page.getByRole('button', { name: '退出登录' }).click();
+  const [firstLogout] = await Promise.all([
+    page.waitForResponse(`${url}/logout`),
+    page.getByRole('button', { name: '退出登录' }).click()
+  ]);
+  assert.equal(firstLogout.status(), 503);
   assert.equal(attempts, 1);
   await page.getByRole('button', { name: '退出失败，请重试' }).click();
   await page.waitForURL(`${url}/login`);
@@ -981,10 +985,16 @@ with db:
     batch=telemetry.Batch()
     batch.arrival('BTCUSDT',now-3,now-103,now)
     batch.record(db,now)
+    job=db.execute("INSERT INTO official_jobs(symbol,market,day,state,checked,inserted) VALUES('BTCUSDT','futures',?,'done',1440,0)",
+                   (storage.event_day(now-storage.DAY),)).lastrowid
+    db.execute('INSERT INTO official_provenance VALUES(?,?,?,?,?,?,?)',(job,0,1440,0,0,0,0))
 db.close()
 `,directory]);
   await page.goto(url+'/#quality');
   await page.locator('#diag-weight').getByText('证据权重 10 / 100').waitFor();
+  assert.equal(await page.locator('#diag-origins dd').count(),5);
+  assert.match(await page.locator('#diag-origins dd').nth(1).textContent(),/^100(\.00)?%$/);
+  assert.equal(await page.locator('#diag-origins dd').last().textContent(),'—');
   assert.equal(await page.locator('#diag-plot span').count(),24);
   assert.match(await page.locator('#diag-summary').innerText(),/100 ms/);
   await page.locator('#diag-hours [data-hours="168"]').click();

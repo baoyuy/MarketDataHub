@@ -112,8 +112,8 @@ def database(path=None, initialize=False):
             CREATE TABLE IF NOT EXISTS series(
                 symbol TEXT, name TEXT, observed INTEGER, payload TEXT NOT NULL,
                 PRIMARY KEY(symbol,name,observed)) WITHOUT ROWID;
-            -- Provenance for the current value only. Old writers do not supply
-            -- proof: a replacement, correction or expiry invalidates it.
+            -- An unversioned replacement, correction or expiry invalidates
+            -- the active receipt and detaches its chain (series_quality).
             CREATE TABLE IF NOT EXISTS series_receipts(
                 symbol TEXT, name TEXT, observed INTEGER, received INTEGER NOT NULL,
                 PRIMARY KEY(symbol,name,observed)) WITHOUT ROWID;
@@ -275,6 +275,7 @@ def sample(db, symbol, name, timestamp, payload):
     encoded = encode(payload)
     inserted = db.execute('INSERT OR IGNORE INTO series VALUES(?,?,?,?)', (*key, encoded)).rowcount
     received = now_ms()
+    tracked = name in DERIVATIVES or name in ('fundingRate', 'depth')
     if not inserted:
         # These are derived buckets, not corrections. The raw depth stream is
         # independently archived by stream_event even when this bucket exists.
@@ -283,15 +284,24 @@ def sample(db, symbol, name, timestamp, payload):
         old = db.execute('SELECT payload FROM series WHERE symbol=? AND name=? AND observed=?', key).fetchone()[0]
         if old == encoded or json.loads(old) == payload:
             return
+        # Capture the outgoing proof before the UPDATE trigger detaches it.
+        # Repeated observations must not refresh either receipt or chain.
+        prior = None
+        if tracked:
+            prior = db.execute('''SELECT r.received,h.revision FROM series_receipts r
+                LEFT JOIN series_heads h USING(symbol,name,observed)
+                WHERE r.symbol=? AND r.name=? AND r.observed=?''', key).fetchone()
         # Preserve the transition even for A -> B -> A within one queue batch.
         revision = db.execute('''INSERT INTO series_revisions(symbol,name,observed,received,previous,payload)
                                  VALUES(?,?,?,?,?,?)''', (*key, received, old, encoded)).lastrowid
         db.execute('UPDATE series SET payload=? WHERE symbol=? AND name=? AND observed=?', (encoded, *key))
+        if prior is not None:
+            db.execute('INSERT INTO series_links VALUES(?,?,?)', (revision, *prior))
+            db.execute('INSERT INTO series_heads VALUES(?,?,?,?)', (*key, revision))
         event_key = f'{content_key(timestamp, payload)}:r{revision}'
     else:
         event_key = content_key(timestamp, payload)
-    if name in ('depth', 'openInterestHist', 'globalLongShortAccountRatio', 'topLongShortAccountRatio',
-                'topLongShortPositionRatio', 'fundingRate'):
+    if tracked:
         db.execute('INSERT INTO series_receipts VALUES(?,?,?,?)', (*key, received))
     market = 'spot' if name.startswith('spot:') else 'futures'
     queue_event(db, 'series', market, symbol, name, timestamp, received, payload, event_key)

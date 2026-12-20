@@ -56,8 +56,9 @@ class DiagnosticsTests(unittest.TestCase):
             self.db.execute("INSERT INTO stream_interruptions VALUES(NULL,?,'futures:book',?,?,'')",(BTC,start,end))
         self.db.execute('INSERT INTO scrub_observations VALUES(?,?,10,1)',(NOW//storage.DAY,BTC))
         for diff in (8,2):
-            self.db.execute('''INSERT INTO official_jobs(symbol,market,day,state,checked,inserted,different)
+            job = self.db.execute('''INSERT INTO official_jobs(symbol,market,day,state,checked,inserted,different)
                 VALUES(?,'futures',?,'done',12,2,?)''',(BTC,DAY,diff))
+            self.db.execute('INSERT INTO official_provenance VALUES(?,10,2,0,1,10,?)',(job.lastrowid,10-diff))
         batch = telemetry.Batch()
         batch.arrival(BTC,NOW,NOW-1000,NOW)
         batch.transition(BTC,True)
@@ -66,6 +67,25 @@ class DiagnosticsTests(unittest.TestCase):
         result = self.report()
         self.assertEqual([m['value'] for m in result['measures']],[90,50,75,100,70,80,90])
         self.assertEqual((result['weight'],result['score'],result['days']),(100,77.75,1))
+        self.assertEqual((result['origins']['checked'],result['origins']['reports']), (12,1))
+
+    def test_pre_upgrade_or_rollback_audits_do_not_inherit_an_old_score(self):
+        insert = '''INSERT INTO official_jobs(symbol,market,day,state,checked,inserted,different)
+            VALUES(?,?,?,'done',10,0,0)'''
+        job = self.db.execute(insert,(BTC,'futures',DAY))
+        self.db.execute('INSERT INTO official_provenance VALUES(?,10,0,0,0,10,10)',(job.lastrowid,))
+        self.db.execute(insert,(BTC,'spot',DAY))
+        result = self.report()
+        self.assertEqual((result['weight'],result['origins']['untracked']),(10,1))
+        self.db.execute(insert,(BTC,'futures',DAY))  # previous collector wrote no proof
+        for before_upgrade in (False,True):
+            if before_upgrade:
+                self.db.execute('DROP TABLE official_provenance')
+            result = self.report()
+            self.assertTrue(result['ready'])
+            self.assertIsNone(result['score'])
+            self.assertEqual((result['origins']['untracked'],result['origins']['checked']),(2,0))
+            self.assertEqual(len(quality.status(self.db,NOW)['jobs']),3)
 
     def test_link_intervals_require_evidence_for_this_subscription(self):
         stream_quality.reconcile(self.db, [BTC], NOW-30000)

@@ -187,13 +187,12 @@ def check_one(db, root, stop):
         packet = official.load(root, market, symbol, day, '1m', stop=stop)
         if stop.is_set():
             raise InterruptedError
-        stamp = now_ms()
         frame = 'spot_1m' if market == 'spot' else '1m'
-        inserted = different = 0
         # A minute file is bounded to 1,440 rows. Re-read existing keys inside
         # the transaction; never replace a newer value that arrived in flight.
         with db:
             db.execute('BEGIN IMMEDIATE')
+            stamp = now_ms()
             if not db.execute("SELECT 1 FROM official_jobs WHERE id=? AND state='running'", (key,)).fetchone():
                 return  # disabled during download, even if re-enabled immediately
             if auto and not automatic(db):
@@ -201,14 +200,7 @@ def check_one(db, root, stop):
                 return
             if symbol not in storage.watchlist(db, stamp):
                 raise ValueError('取消关注')
-            begin = _begin(day)
-            present = dict(db.execute('''SELECT opened,payload FROM candles WHERE symbol=? AND frame=?
-                                         AND opened>=? AND opened<?''', (symbol, frame, begin, begin+DAY)))
-            for bar in packet['rows']:
-                if bar[0] in present:
-                    different += quality_evidence.record(db, key, bar[0], present[bar[0]], bar)
-                else:
-                    inserted += storage.save_bars(db, symbol, frame, [bar], stamp, source='daily', received=stamp)
+            inserted, different = quality_evidence.reconcile(db, key, symbol, frame, _begin(day), packet, stamp)
             db.execute('''UPDATE official_jobs SET state='done',updated=?,checked=?,inserted=?,different=?,checksum=?
                           WHERE id=?''', (stamp, packet['total'], inserted, different, packet['checksum'], key))
             db.execute('INSERT OR IGNORE INTO coverage_requests VALUES(?)', (day,))

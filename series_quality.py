@@ -20,6 +20,21 @@ def initialize(db):
         CREATE TABLE IF NOT EXISTS series_revisions(
             id INTEGER PRIMARY KEY, symbol TEXT, name TEXT, observed INTEGER,
             received INTEGER, previous TEXT NOT NULL, payload TEXT NOT NULL);
+        -- The original journal records when the correction arrived, NOT when
+        -- its previous value was first known. Attach only observed receipts;
+        -- never manufacture earlier receipts from old journal timestamps.
+        CREATE TABLE IF NOT EXISTS series_links(
+            revision INTEGER PRIMARY KEY, prior_received INTEGER NOT NULL, prior_revision INTEGER);
+        CREATE TABLE IF NOT EXISTS series_heads(
+            symbol TEXT, name TEXT, observed INTEGER, revision INTEGER NOT NULL,
+            PRIMARY KEY(symbol,name,observed)) WITHOUT ROWID;
+        -- The v1.9 triggers invalidate receipts on replace/update/expiry. A
+        -- downgraded writer cannot accidentally reconnect an old history even
+        -- if the new payload is byte-identical and the clock has not advanced.
+        CREATE TRIGGER IF NOT EXISTS series_detach AFTER DELETE ON series_receipts
+        WHEN OLD.name!='depth' BEGIN
+            DELETE FROM series_heads WHERE symbol=OLD.symbol AND name=OLD.name AND observed=OLD.observed;
+        END;
         CREATE TABLE IF NOT EXISTS series_progress(
             symbol TEXT, name TEXT, scanned INTEGER NOT NULL,
             PRIMARY KEY(symbol, name)) WITHOUT ROWID;

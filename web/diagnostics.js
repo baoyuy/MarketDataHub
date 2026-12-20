@@ -17,6 +17,9 @@ window.Diagnostics = (() => {
         <div id="diag-measures"></div>
       </div>
       <p class="note">仅按有依据的项目重新加权，得分不代表全量捕获率。收盘、统计和官方比对取最近 7 个完整 UTC 日，巡检取含今天的 7 日片次。实时项看近 24 小时；成交相邻率衡量序号连续性，不等于漏单率。</p>
+      <div class="panel-heading"><h2>分钟线来源 <span class="tag">近 7 个完整 UTC 日</span></h2><small id="diag-files"></small></div>
+      <dl id="diag-origins"></dl>
+      <p class="note">按日、市场各取最后一次成功核对，仅统计有来源汇总的日包。前三项按首次入库区分，以日包实有根数为分母；历史补录含 REST 和日包。修订可与前三项重叠。独立一致只比较有 WebSocket 或 REST 接收证据的当前值，日包重复核对不算独立验证。</p>
       <div class="panel-heading"><h2>实时链路 <span class="muted" id="diag-clock"></span></h2>
         <div class="switch" id="diag-hours" aria-label="链路观测窗口"><button data-hours="24">24 小时</button><button data-hours="168">7 天</button></div></div>
       <dl id="diag-summary"></dl>
@@ -53,6 +56,17 @@ window.Diagnostics = (() => {
       row.append(element('span',`${label} · ${weight}`), line,
         element('strong',ratio,!known ? 'muted' : good < count ? 'neutral' : 'up'),element('small',fraction));
       return row;
+    }));
+    const o = data.origins || {};
+    id('files').textContent = `${o.reports || 0} 份日包有来源汇总` + (o.untracked ? ` · ${o.untracked} 份旧记录未计入` : '');
+    id('origins').replaceChildren(...[
+      ['原始实时', o.realtime, o.checked], ['历史补录', o.backfill, o.checked], ['未知来源', o.unknown, o.checked],
+      ['有过修订', o.revised, o.checked], ['独立一致', o.matched, o.compared]
+    ].map(([label, n, total]) => {
+      const item = element('div');
+      item.append(element('dt', label), element('dd', total ? `${price(100*n/total,2)}%` : '—'),
+        element('small', total ? `${price(n,0)} / ${price(total,0)} 根` : '无可用样本'));
+      return item;
     }));
   }
 

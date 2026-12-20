@@ -102,6 +102,53 @@ class QualityTests(unittest.TestCase):
         self.assertEqual((job['different'], job['inserted']), (1, 0))
         self.assertEqual(self.db.execute('SELECT payload FROM candles').fetchone(), ('[]',))
 
+    def check_packet(self, rows, checksum='a', market='futures'):
+        with self.db:
+            quality.change(self.db, dict(self.request,market=market), END)
+        packet = dict(rows=rows, checksum=checksum*64, total=len(rows))
+        with patch('official.load', return_value=packet), patch.object(quality,'now_ms',return_value=END+M):
+            quality.check_one(self.db, self.root, self.stop)
+        report = quality.query(self.db, END+M, dict(view='diagnostics',symbol=S,hours='24'))
+        job = quality.status(self.db, END+M)['jobs'][0]
+        self.assertEqual(job['state'], 'done')
+        return report, job
+
+    def test_full_daily_recheck_and_changed_file_never_count_as_independent(self):
+        rows = [bar(i) for i in range(1440)]
+        for inserted in (1440,0):
+            report,job = self.check_packet(rows)
+            self.assertEqual(job['inserted'],inserted)
+            self.assertEqual(report['origins'],dict(realtime=0,backfill=1440,unknown=0,revised=0,
+                                                    compared=0,matched=0,checked=1440,reports=1,untracked=0))
+            self.assertIsNone(report['measures'][5]['value'])
+        rows[0] = bar(0,'103')
+        report,job = self.check_packet(rows,'b')
+        self.assertEqual(job['different'],1)
+        self.assertEqual(report['origins']['compared'],0)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM official_diffs WHERE job=?',(job['id'],)).fetchone(),(1,))
+        self.assertEqual(storage.bars_from(self.db,S,'1m',T,T+M)[0][4],'101')
+
+    def test_initial_source_and_current_independence_are_distinct(self):
+        with self.db:
+            for i,source in enumerate(('websocket','websocket','rest-repair','daily','rest')):
+                storage.save_bars(self.db,S,'1m',[bar(i)],END,source=source,received=END)
+            self.db.execute('INSERT INTO candles VALUES(?,?,?,?)',(S,'1m',T+5*M,storage.encode(bar(5))))
+            storage.save_bars(self.db,S,'1m',[bar(1,'102')],END,source='rest',received=END+100)
+            storage.save_bars(self.db,S,'1m',[bar(3,'102')],END,source='rest',received=END+200)
+            self.db.execute('UPDATE candles SET payload=? WHERE opened=?',(storage.encode(bar(4,'102')),T+4*M))
+        report,job = self.check_packet([bar(i) for i in range(7)])
+        self.assertEqual((job['inserted'],job['different']),(1,3))
+        # First source of #1 is WS, #3 came from the daily file before REST
+        # corrected it. The legacy edit to #4 invalidates the current proof.
+        self.assertEqual(report['origins'],dict(realtime=2,backfill=4,unknown=1,revised=3,
+                                                compared=4,matched=2,checked=7,reports=1,untracked=0))
+        self.assertEqual(report['measures'][5]['value'],50)
+        report,_ = self.check_packet([bar(0),bar(1)],market='spot')
+        self.assertEqual(report['origins']['checked'],9)
+        self.assertEqual(report['origins']['backfill'],6)
+        self.assertEqual(report['origins']['reports'],2)
+        self.assertEqual(report['measures'][5]['value'],50)
+
     def test_interrupted_download_remains_queued(self):
         with self.db:
             quality.change(self.db, self.request, END)

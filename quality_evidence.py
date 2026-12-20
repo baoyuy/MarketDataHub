@@ -16,6 +16,64 @@ def initialize(db):
     db.execute('''CREATE TABLE IF NOT EXISTS official_diffs(
         job INTEGER NOT NULL, opened INTEGER NOT NULL, local TEXT, official TEXT NOT NULL, fields TEXT NOT NULL,
         PRIMARY KEY(job,opened)) WITHOUT ROWID''')
+    # Keep the schema of official_jobs intact: old collectors insert into it
+    # and old dashboards unpack SELECT *. No inferred proof for past jobs.
+    db.execute('''CREATE TABLE IF NOT EXISTS official_provenance(
+        job INTEGER PRIMARY KEY, realtime INTEGER NOT NULL, backfill INTEGER NOT NULL,
+        unknown INTEGER NOT NULL, revised INTEGER NOT NULL, compared INTEGER NOT NULL, matched INTEGER NOT NULL,
+        CHECK (min(realtime,backfill,unknown,revised,matched)>=0 AND matched<=compared
+               AND max(revised,compared)<=realtime+backfill+unknown))''')
+
+
+def _source(name, received, opened, stamp):
+    # A legacy writer (including a rollback) records neither source nor
+    # receipt. Retain the collector's five-second tolerance for clock skew.
+    if type(received) is int and opened+storage.MINUTE-1-5000 <= received <= stamp:
+        return name
+
+
+def reconcile(db, job, symbol, frame, begin, packet, stamp):
+    """Freeze first origin and current independent agreement in the same write transaction."""
+    # Only the two endpoints of each chain are needed. Both are primary-key
+    # lookups; avoid reading all historical revisions on every dashboard load.
+    present = {row[0]: row[1:] for row in db.execute('''
+        SELECT c.opened,c.payload,f.source,f.received,r.revision,r.source,r.received
+        FROM candles c LEFT JOIN candle_revisions f ON f.symbol=c.symbol AND f.frame=c.frame
+            AND f.opened=c.opened AND f.revision=0
+        LEFT JOIN candle_revisions r ON r.symbol=c.symbol AND r.frame=c.frame AND r.opened=c.opened
+            AND r.revision=(SELECT max(revision) FROM candle_revisions
+                WHERE symbol=c.symbol AND frame=c.frame AND opened=c.opened)
+        WHERE c.symbol=? AND c.frame=? AND c.opened>=? AND c.opened<?''',
+        (symbol, frame, begin, begin+storage.DAY))}
+    inserted = different = realtime = backfill = unknown = revised = compared = matched = 0
+    for bar in packet['rows']:
+        t = bar[0]
+        if t not in present:
+            inserted += storage.save_bars(db, symbol, frame, [bar], stamp, source='daily', received=stamp)
+            backfill += 1
+            continue
+        raw, first, initial_ms, revision, latest, received = present[t]
+        origin = _source(first, initial_ms, t, stamp)
+        if origin == 'websocket':
+            realtime += 1
+        elif origin in ('rest', 'rest-repair', 'daily'):
+            backfill += 1
+        else:
+            unknown += 1
+        revised += type(revision) is int and revision > 0
+        # Retain all differences, including a subsequent change to a daily
+        # file. Only a current value independently received via WS/REST can
+        # add a comparison; repeating a daily file never manufactures one.
+        conflict = record(db, job, t, raw, bar)
+        different += conflict
+        if _source(latest, received, t, stamp) in ('websocket', 'rest', 'rest-repair'):
+            compared += 1
+            matched += not conflict
+    if realtime+backfill+unknown != packet['total']:
+        raise ValueError('官方分钟线条数与清单不符')
+    db.execute('INSERT INTO official_provenance VALUES(?,?,?,?,?,?,?)',
+               (job, realtime, backfill, unknown, revised, compared, matched))
+    return inserted, different
 
 
 def _number(text):

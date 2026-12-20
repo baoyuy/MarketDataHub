@@ -24,16 +24,31 @@ def _coverage(db, symbol, first, last):
     return candles, series, days
 
 
-def _agreement(db, symbol, first, last):
-    # Count comparable rows once per day and venue. Newly inserted rows
-    # cannot be evidence that an earlier local close agreed with the exchange.
-    matches = compared = 0
-    for checked, inserted, different in db.execute('''SELECT checked,inserted,different FROM official_jobs
-            WHERE id IN (SELECT max(id) FROM official_jobs WHERE day BETWEEN ? AND ?
+def _origins(db, symbol, first, last):
+    fields = ('realtime', 'backfill', 'unknown', 'revised', 'compared', 'matched')
+    result = dict.fromkeys(fields, 0)
+    result.update(checked=0, reports=0, untracked=0)
+    has_proof = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='official_provenance'").fetchone()
+    # Pick the last successful job *before* joining its evidence. If an old
+    # writer executed it, do not substitute an earlier, possibly stale score.
+    join = 'LEFT JOIN official_provenance p ON p.job=j.id' if has_proof else ''
+    columns = ','.join('p.'+k for k in fields) if has_proof else 'NULL'
+    for checked, *values in db.execute(f'''SELECT j.checked,{columns} FROM official_jobs j {join}
+            WHERE j.id IN (SELECT max(id) FROM official_jobs WHERE day BETWEEN ? AND ?
                 AND symbol=? AND state='done' GROUP BY day,market)''', (first,last,symbol)):
-        compared += checked-inserted
-        matches += checked-inserted-different
-    return matches, compared
+        if values[0] is None or sum(values[:3]) != checked:
+            result['untracked'] += 1
+            continue
+        result['checked'] += checked
+        result['reports'] += 1
+        for key, value in zip(fields,values):
+            result[key] += value
+    return result
+
+
+def _agreement(db, symbol, first, last):
+    origins = _origins(db, symbol, first, last)
+    return origins['matched'], origins['compared']
 
 
 def _stability(db, symbol, now):
@@ -75,6 +90,7 @@ def report(db, now, symbol, hours):
         raise ValueError('请选择当前关注的币种。')
     first, last = event_day(now-7*DAY), event_day(now-DAY)
     candles, stats, data['days'] = _coverage(db, symbol, first, last)
+    origins = data['origins'] = _origins(db, symbol, first, last)
     flow = telemetry.evidence(db, now, symbol)
     up = _stability(db, symbol, now)
     checks, failed = db.execute('''SELECT coalesce(sum(checks),0),coalesce(sum(failed),0)
@@ -87,7 +103,7 @@ def report(db, now, symbol, hours):
         ('连接稳定',15,'通道毫秒',up),
         ('接收 ≤ 1 秒',10,'条',(flow['timely'],flow['received'])),
         ('衍生品覆盖',10,'格',stats),
-        ('官方一致',10,'根',_agreement(db, symbol, first, last)),
+        ('官方独立一致',10,'根',(origins['matched'], origins['compared'])),
         ('分片巡检',10,'片次',(checks-failed,checks)),
     ):
         good, count = pair

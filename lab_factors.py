@@ -15,6 +15,8 @@ RATIOS = {'全市场账户比偏离': 'globalLongShortAccountRatio', '大户账�
           '大户持仓比偏离': 'topLongShortPositionRatio'}
 FUNDING = 'fundingRate'
 FIVE = WIDTH['5m']
+MAX_REVISIONS = 131072  # Across all five revisable inputs for one request.
+MAX_CHAIN = 128
 NAMES = ('持仓量变化率', '6 根 CVD', '结算费率偏离', *RATIOS,
          '期现基差率', '盘口失衡', '强平快照净额', 'BTC 收益相关', '6 根波动率')
 
@@ -40,14 +42,17 @@ def _decode(raw, symbol, name, stamp, bucket):
     return _number(row.get('sumOpenInterest' if name == OI else 'longShortRatio'))
 
 
-def _rows(db, config, name, bucket):
+def _rows(db, config, name, bucket, versions):
     start, end, step = config['start'], config['end'], config['step']
-    join, receipt = '', 'NULL'
+    join, receipt, head = '', 'NULL', 'NULL'
     if config['mode'] == 'asof':
         join = 'LEFT JOIN series_receipts r USING(symbol,name,observed)'
         receipt = "CASE WHEN typeof(r.received)='integer' THEN r.received END"
+        if versions and name != 'depth':
+            join += ' LEFT JOIN series_heads h USING(symbol,name,observed)'
+            head = 'h.revision'
     query = f'''SELECT s.observed, CASE WHEN length(CAST(s.payload AS BLOB))<=4096
-                THEN CAST(s.payload AS BLOB) END, {receipt} FROM series s {join}
+                THEN CAST(s.payload AS BLOB) END, {receipt}, {head} FROM series s {join}
                 WHERE s.symbol=? AND s.name=? AND '''
     pair = config['symbol'], name
     if name == FUNDING:
@@ -66,6 +71,33 @@ def _rows(db, config, name, bucket):
         keys = stamps[i:i+512]
         marks = ','.join('?' for _ in keys)
         yield from db.execute(query+f's.observed IN ({marks}) ORDER BY s.observed', (*pair, *keys))
+
+
+def _versions(db, symbol, name, stamp, head, raw, received, value, budget):
+    """Walk only linked corrections by rowid; never resurrect a detached chain."""
+    chain = [(value, received)]
+    while head is not None:
+        if not budget or len(chain) > MAX_CHAIN:
+            raise ValueError('统计序列修订过多，请缩短回测区间或核查数据。')
+        budget -= 1
+        if type(head) is not int or head <= 0 or raw is None or type(received) is not int:
+            return (), budget
+        row = db.execute('''SELECT l.prior_revision, l.prior_received,
+                    CASE WHEN length(CAST(r.previous AS BLOB))<=4096 THEN CAST(r.previous AS BLOB) END
+                FROM series_links l JOIN series_revisions r ON r.id=l.revision
+                WHERE l.revision=? AND r.symbol=? AND r.name=? AND r.observed=? AND r.received=?
+                    AND CAST(r.payload AS BLOB)=?''', (head, symbol, name, stamp, received, raw)).fetchone()
+        if row is None:
+            return (), budget
+        prev, earlier, raw = row
+        if (type(earlier) is not int or not max(1, stamp-5000) <= earlier <= received or
+                prev is not None and (type(prev) is not int or prev >= head)):
+            return (), budget
+        # An invalid row is a barrier at its own time, not a reason to choose
+        # the last parseable value before it. Equal times retain write order.
+        chain.append((_decode(raw, symbol, name, stamp, FIVE), earlier))
+        head, received = prev, earlier
+    return tuple(chain), budget
 
 
 def _liquidations(db, config, digest):
@@ -98,11 +130,15 @@ class _Context:
         self.bucket = 5000 if config['symbol'] in CORE else 15000
         self.asof = config['mode'] == 'asof'
         self.series = {name: {} for name in (OI, *RATIOS.values(), 'depth', FUNDING)}
+        self.versions = {}
         self.settlements = []
         self.forced = {}
         self.spot = self.btc = None
 
     def _get(self, name, stamp, cutoff):
+        chain = self.versions.get((name, stamp))
+        if chain is not None:
+            return next((v for v, t in chain if t < cutoff), None)
         sample = self.series[name].get(stamp)
         if sample is None:
             return None
@@ -166,12 +202,18 @@ def load(db, config, digest):
         return ctx
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if 'series' in tables and (not ctx.asof or 'series_receipts' in tables):
+        linked = {'series_heads','series_links','series_revisions'} <= tables
+        budget = MAX_REVISIONS
         for name, samples in ctx.series.items():
             bucket = ctx.bucket if name == 'depth' else FIVE
-            for stamp, raw, received in _rows(db, config, name, bucket):
+            for stamp, raw, received, head in _rows(db, config, name, bucket, linked):
                 if type(stamp) is not int:
                     continue
                 value = _decode(raw, config['symbol'], name, stamp, bucket)
+                if head is not None:
+                    chain, budget = _versions(db, config['symbol'], name, stamp, head, raw, received, value, budget)
+                    ctx.versions[name, stamp] = chain
+                    digest.update(f'proof:{name}:{stamp}:{chain}\n'.encode())
                 # Keep even an unusable settlement as a barrier to skipping back to an older one.
                 if value is None and name != FUNDING:
                     continue

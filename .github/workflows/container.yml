@@ -94,3 +94,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Verify public image, embedded version, boot, upgrade and rollback
+        if: github.repository == 'baoyuy/MarketDataHub' && github.event_name != 'pull_request'
+        env:
+          IMAGE_VERSION: ${{ steps.image.outputs.version }}
+        run: python3 -B tests/release_smoke.py --published
