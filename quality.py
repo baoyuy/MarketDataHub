@@ -4,13 +4,17 @@ import json
 import logging
 from contextlib import closing
 from datetime import date
-from decimal import Decimal, InvalidOperation
 
 import official
+import quality_calendar
+import quality_evidence
 import storage
 import stream_quality
 import trade_repair
-from storage import DAY, DERIVATIVES, MINUTE, encode, event_day, now_ms
+from quality_calendar import audit, schedule
+from storage import DAY, MINUTE, event_day, now_ms
+
+EARLIEST = '2017-01-01'
 
 
 def initialize(db):
@@ -29,6 +33,9 @@ def initialize(db):
         CREATE UNIQUE INDEX IF NOT EXISTS official_active ON official_jobs(day,market,symbol)
             WHERE state IN ('pending','running');
         CREATE INDEX IF NOT EXISTS official_recent ON official_jobs(updated DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS official_by_day ON official_jobs(day,id DESC);
+        CREATE INDEX IF NOT EXISTS official_target ON official_jobs(day,symbol,market,id DESC);
+        CREATE TABLE IF NOT EXISTS official_automatic(job INTEGER PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS failed_ranges(
             id INTEGER PRIMARY KEY, gap INTEGER, symbol TEXT, market TEXT,
             first_id INTEGER, last_id INTEGER, lower_ms INTEGER, upper_ms INTEGER, updated INTEGER, error TEXT);
@@ -43,6 +50,8 @@ def initialize(db):
                                              NEW.lower_ms,NEW.upper_ms,NEW.updated,NEW.error);
         END;
     ''')
+    quality_calendar.initialize(db)
+    quality_evidence.initialize(db)
     with db:
         if db.execute("INSERT OR IGNORE INTO settings VALUES('failed_ranges_seeded',1)").rowcount:
             db.execute('''INSERT INTO failed_ranges SELECT NULL,id,symbol,market,cursor,last_id,
@@ -81,57 +90,59 @@ def _begin(day):
     return (date.fromisoformat(day)-date(1970, 1, 1)).days*DAY
 
 
-def audit(db, day, now):
-    begin = _begin(day)
-    end = begin+DAY
-    periods = {}
-    for s, m, a, b in db.execute('''SELECT symbol,market,start,end FROM coverage_windows
-            WHERE start<? AND (end IS NULL OR end>?)''', (end, begin)):
-        periods.setdefault((s, m), []).append((max(a, begin), min(b if b is not None else end, end)))
-    symbols = {s for s, _ in periods} | set(storage.watchlist(db, now))
-    previous = db.execute('SELECT payload FROM coverage_days WHERE day=?', (day,)).fetchone()
-    if previous:
-        symbols.update(row['symbol'] for row in json.loads(previous[0]))
-    report = []
-    for symbol in sorted(symbols):
-        for name in ('1m', '5m', 'spot_1m', 'spot_5m', *DERIVATIVES):
-            market = 'spot' if name.startswith('spot_') else 'futures'
-            width = MINUTE if name.endswith('1m') else 5*MINUTE
-            expected = set()
-            for a, b in periods.get((symbol, market), ()):
-                # Only complete candle windows; instantaneous statistics are point samples.
-                until = b if name in DERIVATIVES and name != 'takerlongshortRatio' else b-width+1
-                expected.update(range((a+width-1)//width*width, until, width))
-            table, field, ts = ('series','name','observed') if name in DERIVATIVES else ('candles','frame','opened')
-            seen = {r[0] for r in db.execute(f'''SELECT {ts} FROM {table} WHERE symbol=? AND {field}=?
-                        AND {ts}>=? AND {ts}<?''', (symbol, name, begin, end))}
-            report.append(dict(symbol=symbol, name=name, count=len(seen & expected) if expected else len(seen),
-                               expected=len(expected) or None, missing=len(expected-seen) if expected else None))
-    with db:
-        db.execute('INSERT OR REPLACE INTO coverage_days VALUES(?,?,?)', (day, now, encode(report)))
-        db.execute('DELETE FROM coverage_requests WHERE day=?', (day,))
-    return report
+def _valid_day(day, now):
+    try:
+        return (isinstance(day, str) and len(day) == 10 and EARLIEST <= day < event_day(now)
+                and event_day(_begin(day)) == day)
+    except ValueError:
+        return False
 
 
-def schedule(db, now):
-    requested = db.execute('SELECT day FROM coverage_requests ORDER BY day LIMIT 1').fetchone()
-    if requested:
-        return audit(db, requested[0], now)
-    end = (now-5*MINUTE)//DAY*DAY
-    # Catch up one day per iteration, including after several days offline.
-    first = db.execute('SELECT min(start) FROM coverage_windows').fetchone()[0]
-    earliest = min(end-DAY, first//DAY*DAY) if first is not None else end-DAY
-    done = dict(db.execute('SELECT day,updated FROM coverage_days WHERE day>=?', (event_day(end-30*DAY),)))
-    for t in range(end-DAY, max(earliest, end-30*DAY)-1, -DAY):
-        day = event_day(t)
-        ttl = 3_600_000 if t == end-DAY else 6*3_600_000
-        if day not in done or done[day] < now-ttl:
-            return audit(db, day, now)
+def automatic(db):
+    return db.execute("SELECT value FROM settings WHERE key='official_auto'").fetchone() != ('0',)
+
+
+def plan_daily(db, now):
+    """Queue one eligible day, leaving the manual queue and the live collector priority."""
+    if not automatic(db) or db.execute("SELECT 1 FROM official_jobs WHERE state IN ('pending','running') LIMIT 1").fetchone():
+        return
+    symbols = storage.watchlist(db, now)
+    if not symbols:
+        return
+    # Wait for publication. Look back three UTC days to cover late uploads and restarts.
+    end = (now-6*60*MINUTE)//DAY*DAY
+    for start in range(end-DAY, end-4*DAY, -DAY):
+        day = event_day(start)
+        candidates = db.execute(f'''SELECT DISTINCT symbol,market FROM coverage_windows
+            WHERE symbol IN ({','.join('?' for _ in symbols)}) AND start<? AND (end IS NULL OR end>?)
+            ORDER BY symbol,market''', (*symbols,start+DAY,start)).fetchall()
+        for symbol, market in candidates:
+            previous = db.execute('''SELECT count(a.job),max(CASE WHEN a.job IS NOT NULL THEN updated END),
+                max(state='done') FROM official_jobs j LEFT JOIN official_automatic a
+                ON a.job=j.id AND j.error<>'已关闭自动核对'
+                WHERE day=? AND symbol=? AND market=?''', (day,symbol,market)).fetchone()
+            attempts, last, done = previous
+            if done or attempts >= 4 or (last and now-last < 6*60*MINUTE):
+                continue
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                if not automatic(db) or db.execute("SELECT 1 FROM official_jobs WHERE state IN ('pending','running') LIMIT 1").fetchone():
+                    return
+                job = db.execute('''INSERT INTO official_jobs(symbol,market,day,state,updated)
+                                    VALUES(?,?,?,'pending',?)''', (symbol, market, day, now))
+                db.execute('INSERT INTO official_automatic VALUES(?)', (job.lastrowid,))
+                return job.lastrowid
 
 
 def change(db, args, now):
     if not isinstance(args, dict):
         raise ValueError('核对请求无效。')
+    if args.get('action') == 'auto' and set(args) == {'action','enabled'} and type(args['enabled']) is bool:
+        db.execute("INSERT OR REPLACE INTO settings VALUES('official_auto',?)", (int(args['enabled']),))
+        if not args['enabled']:
+            db.execute("""UPDATE official_jobs SET state='error',updated=?,error='已关闭自动核对'
+                WHERE state IN ('pending','running') AND id IN (SELECT job FROM official_automatic)""", (now,))
+        return {'ok':True}
     if args.get('action') == 'retry' and set(args) == {'action','id'}:
         trade_repair.retry(db, args['id'], now)
         return {'ok': True}
@@ -139,9 +150,8 @@ def change(db, args, now):
         trade_repair.retry_many(db, args['ids'], now)
         return {'ok': True}
     day = args.get('day')
-    if (not isinstance(day, str) or len(day) != 10 or not event_day(now-30*DAY) <= day < event_day(now)
-            or event_day(_begin(day)) != day):
-        raise ValueError('请选最近 30 个已结束的 UTC 日期。')
+    if not _valid_day(day, now):
+        raise ValueError('请选择 2017 年起已结束的 UTC 日期。')
     if args.get('action') == 'audit' and set(args) == {'action','day'}:
         db.execute('INSERT OR IGNORE INTO coverage_requests VALUES(?)', (day,))
         return {'ok': True}
@@ -157,21 +167,18 @@ def change(db, args, now):
     return {'ok': True}
 
 
-def _same(raw, official_row):
-    try:
-        local = json.loads(raw)
-        return (isinstance(local, list) and len(local) >= 11
-                and all(Decimal(str(local[i])) == Decimal(str(official_row[i])) for i in range(11)))
-    except (InvalidOperation, ValueError, TypeError, RecursionError):
-        return False
-
-
 def check_one(db, root, stop):
     job = db.execute("SELECT id,symbol,market,day FROM official_jobs WHERE state='pending' ORDER BY id LIMIT 1").fetchone()
     if not job:
         return
     key, symbol, market, day = job
     with db:
+        db.execute('BEGIN IMMEDIATE')
+        auto = db.execute('SELECT 1 FROM official_automatic WHERE job=?',(key,)).fetchone()
+        if auto and not automatic(db):
+            db.execute("""UPDATE official_jobs SET state='error',error='已关闭自动核对',updated=?
+                         WHERE id=? AND state='pending'""",(now_ms(),key))
+            return
         if not db.execute("UPDATE official_jobs SET state='running',updated=? WHERE id=? AND state='pending'",
                           (now_ms(), key)).rowcount:
             return
@@ -186,6 +193,11 @@ def check_one(db, root, stop):
         # the transaction; never replace a newer value that arrived in flight.
         with db:
             db.execute('BEGIN IMMEDIATE')
+            if not db.execute("SELECT 1 FROM official_jobs WHERE id=? AND state='running'", (key,)).fetchone():
+                return  # disabled during download, even if re-enabled immediately
+            if auto and not automatic(db):
+                db.execute("UPDATE official_jobs SET state='error',error='已关闭自动核对',updated=? WHERE id=?", (stamp,key))
+                return
             if symbol not in storage.watchlist(db, stamp):
                 raise ValueError('取消关注')
             begin = _begin(day)
@@ -193,7 +205,7 @@ def check_one(db, root, stop):
                                          AND opened>=? AND opened<?''', (symbol, frame, begin, begin+DAY)))
             for bar in packet['rows']:
                 if bar[0] in present:
-                    different += not _same(present[bar[0]], bar)
+                    different += quality_evidence.record(db, key, bar[0], present[bar[0]], bar)
                 else:
                     inserted += storage.save_bars(db, symbol, frame, [bar], stamp, source='daily', received=stamp)
             db.execute('''UPDATE official_jobs SET state='done',updated=?,checked=?,inserted=?,different=?,checksum=?
@@ -202,23 +214,27 @@ def check_one(db, root, stop):
     except Exception:
         if stop.is_set():
             with db:
-                db.execute("UPDATE official_jobs SET state='pending',updated=? WHERE id=?", (now_ms(), key))
+                db.execute("UPDATE official_jobs SET state='pending',updated=? WHERE id=? AND state='running'", (now_ms(), key))
             return
         logging.exception('official minute audit failed')
         with db:
-            db.execute('''UPDATE official_jobs SET state='error',error=?,updated=? WHERE id=?''',
+            db.execute('''UPDATE official_jobs SET state='error',error=?,updated=? WHERE id=? AND state='running' ''',
                        ('核对中断、文件不可用或校验不通过；请稍后重试', now_ms(), key))
 
 
 def run(stop, request, recent=False):
     with closing(storage.database()) as db:
+        next_daily = 0
         while not stop.is_set():
             try:
                 # A large daily file must not block recent REST repair.
                 if not recent:
                     with db:
                         db.execute("UPDATE official_jobs SET state='pending' WHERE state='running'")
-                    schedule(db, now_ms())
+                    stamp = now_ms()
+                    schedule(db, stamp)
+                    if stamp >= next_daily:
+                        next_daily = stamp + (10000 if plan_daily(db, stamp) else MINUTE)
                     check_one(db, storage.DATA, stop)
                 trade_repair.repair_one(db, storage.DATA, now_ms(), request, stop, recent=recent)
                 if recent:
@@ -233,7 +249,19 @@ def run(stop, request, recent=False):
 def query(db, now, args):
     if not args:
         return status(db, now)
+    if set(args) == {'end'} and _valid_day(args['end'],now):
+        return status(db, now, args['end'])
     view = args.get('view')
+    if view == 'report':
+        return quality_calendar.report(db,now,{k:v for k,v in args.items() if k != 'view'})
+    if view in ('diff','revisions'):
+        return quality_evidence.query(db,now,args)
+    if view == 'jobs':
+        offset = args.get('offset','0')
+        if (set(args)-{'view','offset','day'} or not _valid_day(args.get('day'),now)
+                or not offset.isascii() or not offset.isdecimal() or len(offset)>12):
+            raise ValueError
+        return _jobs(db,args['day'],int(offset))
     if view == 'trades':
         return trade_repair.page(db, now, {k:v for k,v in args.items() if k!='view'})
     if view not in ('failures', 'links') or set(args)-{'view','offset','symbol','market'}:
@@ -261,19 +289,49 @@ def query(db, now, args):
     return result
 
 
-def status(db, now):
+def _jobs(db, day=None, offset=0):
+    result = dict(rows=[],offset=offset,total=0,limit=64)
+    if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='official_jobs'").fetchone():
+        return result
+    auto = ('EXISTS (SELECT 1 FROM official_automatic WHERE job=j.id)' if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='official_automatic'").fetchone() else '0')
+    where, params = (' WHERE day=?',(day,)) if day else ('',())
+    if day:
+        result['total'] = db.execute('SELECT count(*) FROM official_jobs'+where,params).fetchone()[0]
+    result['rows'] = [dict(id=i, symbol=s, market=m, day=d, state=state, updated=t, checked=n, inserted=k,
+                        different=diff, error=e, checksum=checksum, frame='1m',mode='auto' if a else 'manual')
+        for i,s,m,d,state,t,n,k,diff,e,checksum,a in db.execute(f'''SELECT j.*,{auto} FROM official_jobs j
+            {where} ORDER BY id DESC LIMIT 64 OFFSET ?''',(*params,offset))]
+    return result
+
+
+def status(db, now, end=None):
     result = trade_repair.status(db, now)
     rows, jobs = [], []
     symbols = []
+    end = end or event_day(now-DAY)
+    enabled = False
     if db is not None and db.execute("SELECT 1 FROM sqlite_master WHERE name='coverage_days'").fetchone():
+        enabled = automatic(db)
         symbols = list(storage.watchlist(db, now))
-        for day, updated, payload in db.execute('''SELECT * FROM coverage_days WHERE day>=? AND day<?
-                ORDER BY day DESC''', (event_day(now-30*DAY), event_day(now))):
-            rows.extend(dict(r, day=day, updated=updated) for r in json.loads(payload))
-        jobs = [dict(id=i, symbol=s, market=m, day=d, state=state, updated=t, checked=n, inserted=k,
-                     different=diff, error=e, checksum=checksum) for i,s,m,d,state,t,n,k,diff,e,checksum in
-                db.execute('SELECT * FROM official_jobs ORDER BY id DESC LIMIT 64')]
+        for day, updated, payload in db.execute('''SELECT * FROM coverage_days WHERE day>=? AND day<=?
+                ORDER BY day DESC''', (event_day(_begin(end)-29*DAY), end)):
+            daily = json.loads(payload)
+            rows.extend(dict(r, day=day, updated=updated) for r in daily)
+            # A pre-upgrade report can have 100% of its old, smaller source
+            # set. Do not imply coverage of newly introduced intervals.
+            names = set(quality_calendar.FUTURES + quality_calendar.SPOT)
+            if not quality_calendar._week(_begin(day),now):
+                names.remove('1w')
+            seen = {}
+            for r in daily:
+                seen.setdefault(r['symbol'],set()).add(r['name'])
+            for symbol, recorded in seen.items():
+                rows.extend(dict(day=day, updated=None, symbol=symbol,name=name,expected=None,count=None,missing=None)
+                            for name in sorted(names-recorded))
+        jobs = _jobs(db)['rows']
     historical = [s for s, in db.execute('SELECT DISTINCT symbol FROM trade_gaps')] if db is not None and db.execute(
         "SELECT 1 FROM sqlite_master WHERE name='trade_gaps'").fetchone() else []
-    return dict(today=event_day(now), days=rows, jobs=jobs, symbols=symbols, tradeSymbols=historical, trades=result.pop('trades'),
+    return dict(today=event_day(now), end=end, earliest=EARLIEST, auto=enabled, days=rows, jobs=jobs,
+                symbols=symbols, tradeSymbols=historical, trades=result.pop('trades'),
                 delays=stream_quality.delays(db, now), summary=dict(result, missing=sum(r['missing'] or 0 for r in rows)))

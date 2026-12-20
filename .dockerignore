@@ -19,6 +19,8 @@
 !backup.py
 !ingress.py
 !quality.py
+!quality_calendar.py
+!quality_evidence.py
 !official.py
 !trade_repair.py
 !operations.py

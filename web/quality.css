@@ -1,6 +1,10 @@
 #quality-center { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--gap) }
 #quality-center :is(.desk-controls,.panel-heading) { flex-wrap:wrap; gap:8px 12px }
 #quality-center .panel-heading { padding-block:12px }
+#quality-center h2 { flex-wrap:wrap; gap:4px 10px }
+#qc-navigation label { display:flex; align-items:center; gap:9px; color:var(--secondary); font-size:13px }
+#qc-navigation input { color:var(--text) }
+#qc-window { font-size:12px; font-weight:450 }
 #qc-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); padding-block:16px;
   background:linear-gradient(110deg,color-mix(in srgb,var(--accent) 6%,var(--panel)),var(--panel) 50%) }
 #qc-stats div { padding-inline:var(--pad) }
@@ -31,10 +35,27 @@
 #qc-form :is(input,select) { width:100%; height:40px }
 #qc-form label:last-of-type { grid-column:1/-1 }
 #qc-verify { grid-column:1/-1; color:var(--bg) }
-#quality-center button:disabled { opacity:.55 }
+#quality-center button:disabled { opacity:.5; cursor:not-allowed }
+#quality-center button:not(:disabled):hover { filter:brightness(1.12) }
+#qc-calendar button:disabled { opacity:.35 }
+#qc-auto { margin-left:auto; padding:6px 10px; font-size:12px; color:var(--secondary); background:var(--elevated); border-radius:18px }
+#qc-auto[aria-pressed=true] { color:var(--accent); background:var(--tint) }
+#qc-auto::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor }
 #quality-center :is(.qc-actions,#qc-trades) button { padding:8px 12px; color:var(--accent); background:var(--tint); font-size:13px }
 #quality-center .qc-pager { padding:12px var(--pad); justify-content:flex-end; border-block:1px solid var(--rule) }
-#qc-page { margin-right:auto; font-variant-numeric:tabular-nums; font-size:12px }
+#quality-center .qc-pager span { margin-right:auto; font-variant-numeric:tabular-nums; font-size:12px }
+#quality-center .qc-links { display:inline-flex; gap:4px; flex-wrap:wrap; justify-content:flex-end }
+#quality-center .qc-inline { font-size:12px; padding:6px 9px; color:var(--accent); background:var(--tint) }
+#quality-center .qc-inline[data-diff] { color:var(--amber); background:color-mix(in srgb,var(--amber) 10%,transparent) }
+#qc-range { padding:0 var(--pad) 12px; font-size:12px }
+#qc-period { padding:3px; border-radius:10px; background:var(--bg) }
+#qc-period button { min-width:54px }
+#qc-detail { width:min(1120px,95vw); padding:0; max-height:90dvh; overflow-y:auto }
+#qc-description { padding-top:0 }
+#qc-detail .qc-pager { border-bottom:none }
+#qc-detail #qc-evidence { max-height:min(55dvh,560px) }
+#qc-detail #qc-evidence td { font-variant-numeric:tabular-nums }
+#qc-detail #qc-detail-close { background:var(--elevated); color:var(--secondary) }
 #quality-center .table-wrap { max-height:400px; scrollbar-width:thin }
 #quality-center :is(th,td) { padding:12px clamp(10px,1.25vw,20px) }
 #quality-center th { position:sticky; top:0; background:var(--elevated); z-index:1 }
@@ -66,12 +87,20 @@
   #quality-center td small { margin-inline:0; max-width:none }
   #quality-center .qc-progress { width:min(100%,160px); font-size:12px; gap:4px }
   #quality-center .qc-progress progress { min-width:0 }
+  #qc-coverage td:last-child { grid-column:1/-1; display:flex; justify-content:space-between; align-items:center; gap:8px }
   #quality-center tr:has(td:nth-child(7):last-child) td:last-child { grid-column:1/-1; display:flex; justify-content:space-between; align-items:center; color:var(--secondary); font-size:12px }
 }
 @media(max-width:530px) {
   #qc-filters { grid-template-columns:repeat(2,minmax(0,1fr)) }
   #qc-source { grid-column:1/-1 }
   #quality-center .qc-actions { flex:1 0 100%; justify-content:space-between }
+  #qc-navigation label { width:100%; justify-content:space-between }
+  #qc-navigation label input { flex:1 }
+  #qc-navigation .qc-actions button { flex:1; padding-inline:6px }
+  #quality-center .qc-pager button { padding-inline:8px }
+  #qc-detail .qc-actions { flex:0 1 auto }
+  #qc-detail .qc-pager { gap:6px }
+  #quality-center .qc-links button { min-height:34px }
   #quality-center :is(select,input) { padding-inline:5px; font-size:12px }
   #qc-calendar strong { letter-spacing:-.045em }
   #qc-audit { font-size:12px; padding:9px 7px }

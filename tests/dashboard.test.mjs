@@ -949,6 +949,51 @@ db.close()
   assert.deepEqual(errors,[]);
 });
 
+test('quality: historical reports, automatic checks, field evidence, revisions and scoped replay', {timeout:30000}, async context => {
+  const {page,url,directory} = await dashboard(context);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await execFileAsync('python3',['-B','-c',`
+from pathlib import Path
+import storage,quality,quality_evidence,sys
+db=storage.database(Path(sys.argv[1])/'market.sqlite3',initialize=True)
+t=quality._begin('2024-10-07')
+now=storage.now_ms()
+with db:
+    db.execute("INSERT INTO coverage_windows VALUES('BTCUSDT','futures',?,?)",(t,t+7*storage.DAY))
+    for close in ['103','105']:
+        bar=[t,'99','106','90',close,'10',t+900000-1,'1030',12,'6','620','0']
+        storage.save_bars(db,'BTCUSDT','15m',[bar],now)
+    db.execute("INSERT INTO official_jobs(symbol,market,day,state,updated,different) VALUES('BTCUSDT','futures','2024-10-07','done',?,1)",(now,))
+    bar[6]=t+59999
+    quality_evidence.record(db,1,t,storage.encode(bar),bar[:4]+['101.234']+bar[5:])
+quality.audit(db,'2024-10-07',now)
+db.close()
+`,directory]);
+  await page.goto(`${url}/#quality`);
+  await page.locator('#qc-auto[aria-pressed="true"]').click();
+  await page.locator('#qc-auto[aria-pressed="false"]').waitFor();
+  await page.locator('#qc-symbol').selectOption('BTCUSDT');
+  await page.locator('#qc-end').fill('2024-10-07');
+  await page.locator('#qc-end').dispatchEvent('change');
+  await page.locator('#qc-coverage [data-revisions="1w"]').waitFor();
+  await page.locator('#qc-period [data-period="month"]').click();
+  await page.locator('#qc-range').getByText(/2024-10-01.*2024-10-31/).waitFor();
+  await page.locator('#qc-job-mode').selectOption('day');
+  await page.locator('#qc-jobs [data-diff="1"]').click();
+  await page.locator('#qc-evidence').getByText('101.234').waitFor();
+  await page.locator('#qc-detail-close').click();
+  await page.locator('#qc-coverage [data-revisions="15m"]').click();
+  await page.locator('#qc-evidence').getByText('99 / 103').waitFor();
+  await page.locator('#qc-evidence').getByText('99 / 105').waitFor();
+  await fitDesk(page,'#quality-center');
+  await page.locator('#qc-detail-history').click();
+  await page.locator('#history-coverage').waitFor();
+  assert.equal(await page.locator('#history-frame').inputValue(),'15m');
+  assert.equal(await page.locator('#history-start').inputValue(),'2024-10-07');
+  assert.deepEqual(errors,[]);
+});
+
 test('forecast performance: scoped statistics, actual version labels and a blind replay until the locked expiry',
   {timeout:30000}, async context => {
     const {page,url,directory} = await dashboard(context);

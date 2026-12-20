@@ -504,14 +504,29 @@ window.HistoryDesk = (() => {
     if (get('form')) reset();
   }
 
+  let target;
+  function locate(selection) {
+    target = selection;
+    location.hash = 'history';
+  }
+
   function open(symbol) {
     if (!get('form')) mount();
     active = true;
-    if (selectedSymbol !== symbol || !get('symbol').value) get('symbol').value = symbol || 'BTCUSDT';
+    if (target) {
+      get('symbol').value = target.symbol;
+      get('market').value = target.market;
+      get('source').value = 'candles';
+      configure();
+      get('frame').value = target.frame;
+      get('start').value = get('end').value = target.day;
+      defaultStart = null;
+      target = null;
+    } else if (selectedSymbol !== symbol || !get('symbol').value) get('symbol').value = symbol || 'BTCUSDT';
     selectedSymbol = symbol;
     choices();
     load();
   }
 
-  return { open, close };
+  return { open, close, locate };
 })();

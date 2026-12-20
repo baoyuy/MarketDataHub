@@ -2,7 +2,9 @@
 
 window.QualityDesk = (() => {
   const id = key => byId(`qc-${key}`);
-  const sources = { '1m':'永续 1m K 线', '5m':'永续 5m K 线', spot_1m:'现货 1m K 线', spot_5m:'现货 5m K 线',
+  const frames = ['1m','5m','15m','30m','1h','2h','4h','6h','12h','1d','1w'];
+  const sources = { ...Object.fromEntries(frames.map(f => [f, `永续 ${f} K 线`])),
+    spot_1m:'现货 1m K 线', spot_5m:'现货 5m K 线',
     openInterestHist:'历史持仓', takerlongshortRatio:'主动买卖比', globalLongShortAccountRatio:'全市场账户比',
     topLongShortAccountRatio:'大户账户比', topLongShortPositionRatio:'大户持仓比' };
   const venues = { spot:'现货', futures:'永续' };
@@ -11,35 +13,46 @@ window.QualityDesk = (() => {
   const number = n => price(n, 0);
   const known = row => row.expected > 0 && Number.isFinite(row.missing);
   const venue = row => row.name.startsWith('spot_') ? 'spot' : 'futures';
+  const shift = (day,n) => new Date(Date.parse(day+'T00:00:00Z') + n*86400000).toISOString().slice(0,10);
+  const url = () => end ? `/api/quality?end=${end}` : '/api/quality';
+  const barLabels = ['开盘时间','开盘价','最高价','最低价','收盘价','成交量','收盘时间','成交额','成交笔数','主动买入量','主动买入额'];
   let data, dates, busy = false, offset = 0, requestId = 0, failures = [], loading = false;
+  let end = '', period = 'day', jobOffset = 0, reportRequest, jobRequest, detailRequest;
 
   function init() {
     // Static template only. All external labels, observations and errors are text nodes.
     byId('quality-center').innerHTML = `
-      <div class="desk-controls"><h1>数据质量中心</h1><span class="muted" id="qc-window"></span></div>
+      <div class="desk-controls"><h1>数据质量中心</h1>
+        <div class="qc-actions" id="qc-navigation">
+          <label>截止日 · UTC <input type="date" id="qc-end" required></label>
+          <div class="qc-actions"><button id="qc-earlier">前 30 日</button><button id="qc-later">后 30 日</button>
+          <button id="qc-latest">回到最新</button></div>
+        </div>
+      </div>
       <dl class="panel" id="qc-stats" aria-label="全部币种质量摘要"></dl>
       <p id="qc-message" role="status" hidden></p>
       <div class="qc-panels">
         <article class="panel">
-          <div class="panel-heading"><h2>覆盖日历</h2><div class="qc-legend">
+          <div class="panel-heading"><h2>覆盖日历 <span class="muted" id="qc-window"></span></h2><div class="qc-legend">
             <span class="up">完整</span><span class="neutral">有缺口</span><span class="down">零覆盖</span><span>无依据</span></div></div>
           <div id="qc-filters">
             <select id="qc-symbol" aria-label="筛选币种"></select>
             <select id="qc-market" aria-label="筛选市场"><option value="">全部市场</option><option value="futures">永续</option><option value="spot">现货</option></select>
             <select id="qc-source" aria-label="筛选数据源"></select>
           </div>
-          <div id="qc-calendar" role="group" aria-label="近 30 个已结束的 UTC 日期"></div>
+          <div id="qc-calendar" role="group" aria-label="已结束的 UTC 日期"></div>
           <p class="note">按应有点数加权。横线表示缺少统计依据；带 * 的日期仅部分数据源可测。选择日期查看详情。</p>
         </article>
         <form id="qc-form" class="panel">
-          <div class="panel-heading"><h2>币安官方日包核对</h2><span class="tag">1m K 线</span></div>
+          <div class="panel-heading"><h2>币安官方日包核对</h2>
+            <button id="qc-auto" type="button" aria-label="每日自动核对 1m K 线" aria-pressed="false"></button></div>
           <div class="qc-fields">
             <label>交易对<select id="qc-verify-symbol" required></select></label>
             <label>市场<select id="qc-verify-market"><option value="futures">USDT 永续</option><option value="spot">现货</option></select></label>
             <label>归档日期 · UTC<input id="qc-verify-day" type="date" required></label>
             <button class="primary-button" id="qc-verify" type="submit">提交核对</button>
           </div>
-          <p class="note">独立选择核对对象。仅补缺失的分钟线，已有数据存在差异时保留原值。昨日文件可能尚未发布。</p>
+          <p class="note">自动核对关注币种的 1m K 线，文件延迟时稍后重试。可单独提交历史日期；仅补缺失的分钟线，已有数据保留原值。</p>
         </form>
       </div>
       <article class="panel">
@@ -47,7 +60,21 @@ window.QualityDesk = (() => {
           <div class="qc-actions"><select id="qc-day" aria-label="覆盖日期 UTC"></select>
             <button id="qc-audit" title="重算该日所有币种的本地覆盖率">重算当日覆盖</button></div></div>
         <div id="qc-coverage" class="table-wrap"></div>
-        <p class="note">只统计有明确采集范围的时间格。重算使用本地记录，不下载交易所数据。日期按 UTC 划分，更新时间为北京时间。</p>
+        <p class="note">按 UTC 开盘日统计完整周期，周线从周一开始，收盘后再计入。更新时间为北京时间。重算仅使用本地记录；「核对」会预填分钟线核对表单，需手动提交。</p>
+      </article>
+      <article class="panel">
+        <div class="panel-heading"><h2>币种质量报告</h2><div class="switch" id="qc-period" role="group" aria-label="报告周期">
+          <button data-period="day">日报</button><button data-period="week">周报</button><button data-period="month">月报</button></div></div>
+        <div id="qc-range" class="muted" role="status"></div>
+        <div id="qc-report" class="table-wrap"></div>
+        <p class="note">按所选日期的自然日、周或月统计，仅汇总已计算的已结束日期。沿用币种及市场筛选；包含全部来源，缺少统计依据的时间格不计入覆盖率。</p>
+      </article>
+      <article class="panel" id="qc-official">
+        <div class="panel-heading"><h2>官方核对记录</h2><select id="qc-job-mode" aria-label="核对记录范围">
+          <option value="recent">最近 64 条</option><option value="day">所选日期</option></select></div>
+        <div id="qc-jobs" class="table-wrap"></div>
+        <div class="qc-actions qc-pager" id="qc-job-pager" hidden><span id="qc-job-page" class="muted" role="status"></span>
+          <button id="qc-job-prev">上一页</button><button id="qc-job-next">下一页</button></div>
       </article>
       <article class="panel">
         <div class="panel-heading"><h2>成交修补与断线记录</h2>
@@ -68,18 +95,39 @@ window.QualityDesk = (() => {
         <div id="qc-timing" class="table-wrap"></div>
         <p class="note">按市场和来源合并全部币种，显示均值 / 峰值。接收为交易所事件至本机接收（含时钟偏差），处理为接收至开始处理该批，归档为接收至分片写成。缺时间戳、负值或无样本不计入。</p>
       </article>
-      <article class="panel">
-        <div class="panel-heading"><h2>官方核对记录</h2><span class="muted">最近 64 条 · 北京时间</span></div>
-        <div id="qc-jobs" class="table-wrap"></div>
-      </article>`;
-    for (const key of ['symbol', 'market', 'state']) id(key).onchange = () => { offset = 0; draw(); };
-    for (const key of ['source', 'day']) id(key).onchange = draw;
+      <dialog id="qc-detail" aria-labelledby="qc-title">
+        <div class="panel-heading"><h2 id="qc-title"></h2><div class="qc-actions">
+          <button id="qc-detail-history">当日回放</button><button id="qc-detail-close">关闭</button></div></div>
+        <p class="note" id="qc-description"></p>
+        <div id="qc-evidence" class="table-wrap"></div>
+        <div class="qc-actions qc-pager"><span class="muted" id="qc-detail-page" role="status"></span>
+          <button id="qc-detail-prev">上一页</button><button id="qc-detail-next">下一页</button></div>
+      </dialog>`;
+    for (const key of ['symbol', 'market']) id(key).onchange = () => { offset = 0; draw(); };
+    id('state').onchange = () => { offset = 0; loadTrades(); };
+    id('source').onchange = coverage;
+    id('day').onchange = selectDay;
+    id('end').onchange = () => { if (id('end').checkValidity()) chooseEnd(id('end').value); };
+    id('earlier').onclick = () => chooseEnd(shift(dates[0],-1));
+    id('later').onclick = () => chooseEnd(shift(dates.at(-1),30));
+    id('latest').onclick = () => chooseEnd('');
+    id('auto').onclick = () => submit({action:'auto',enabled:!data.auto});
+    for (const button of id('period').children) button.onclick = () => { period = button.dataset.period; report(); };
+    id('job-mode').onchange = () => { jobOffset = 0; jobs(); };
+    id('detail-close').onclick = () => id('detail').close();
+    id('detail').onclose = () => { if (!id('detail').open) detailRequest?.abort(); };
+    window.addEventListener('hashchange', () => {
+      if (location.hash === '#quality') return;
+      id('detail').close();
+      reportRequest?.abort();
+      jobRequest?.abort();
+    });
     id('retry-all').onclick = () => { if (failures.length) submit({action:'retry',ids:failures}); };
     id('calendar').onclick = event => {
       const button = event.target.closest('[data-day]');
-      if (button) {
+      if (button && !button.disabled) {
         id('day').value = button.dataset.day;
-        draw();
+        selectDay();
       }
     };
     id('form').onsubmit = event => {
@@ -90,8 +138,24 @@ window.QualityDesk = (() => {
     id('audit').onclick = () => submit({ action:'audit', day:id('day').value });
   }
 
+  function chooseEnd(value) {
+    end = value >= shift(data.today,-1) ? '' : value;
+    refresh();
+  }
+
+  function selectDay() {
+    if (id('job-mode').dataset.day !== id('day').value) {
+      id('job-mode').dataset.day = id('day').value;
+      jobOffset = 0;
+    }
+    coverage();
+    report();
+    jobs();
+  }
+
   function lock() {
     id('audit').disabled = busy || !id('day').value;
+    id('auto').disabled = busy || typeof data.auto !== 'boolean';
     id('verify').disabled = busy || !data.symbols.includes(id('verify-symbol').value);
     id('retry-all').disabled = busy || !failures.length;
     for (const button of id('trades').querySelectorAll('button')) button.disabled = busy || loading;
@@ -110,6 +174,7 @@ window.QualityDesk = (() => {
       notice.className = 'up';
       notice.textContent = payload.action === 'verify' ? `${payload.day} · ${payload.symbol} ${venues[payload.market]} 核对已提交，请查看核对记录。`
         : payload.action === 'audit' ? `${payload.day} 的覆盖重算已提交。`
+        : payload.action === 'auto' ? `每日自动核对已${payload.enabled ? '开启' : '关闭'}。`
         : payload.ids ? `已提交 ${payload.ids.length} 段成交重试。` : `成交区段 #${payload.id} 已提交重试。`;
       if (state.view === 'quality') await refresh();
     } catch (error) {
@@ -192,6 +257,7 @@ window.QualityDesk = (() => {
       }
       const score = expected ? ratio(expected-missing, expected)+(unknown ? '*' : '') : '—';
       cell.dataset.day = day;
+      cell.disabled = day < id('end').min;
       cell.setAttribute('aria-pressed', id('day').value === day);
       cell.className = !expected ? 'muted' : !missing ? 'up' : expected === missing ? 'down' : 'neutral';
       cell.firstChild.textContent = day.slice(5).replace('-', '/');
@@ -208,18 +274,172 @@ window.QualityDesk = (() => {
     return node;
   }
 
-  function draw() {
+  function action(label, type, value, click) {
+    const button = element('button',label,'qc-inline');
+    button.type = 'button';
+    button.dataset[type] = value;
+    button.onclick = click;
+    return button;
+  }
+
+  function trace(row) {
+    const frame = row.name.replace(/^spot_/, '');
+    if (!frames.includes(frame)) return '—';
+    const target = {symbol:row.symbol,market:venue(row),frame,day:row.day};
+    const group = element('div',null,'qc-links');
+    group.append(action('修订','revisions',frame,() => evidence(target)));
+    if (typeof HistoryDesk.locate === 'function') {
+      group.append(action('回放','history',frame,() => HistoryDesk.locate(target)));
+    }
+    if (frame === '1m' && data.symbols.includes(row.symbol)) {
+      group.append(action('核对','prepare',row.symbol,() => {
+        id('verify-day').value = row.day;
+        id('verify-market').value = target.market;
+        id('verify-symbol').value = row.symbol;
+        lock();
+        id('form').scrollIntoView({block:'center'});
+        id('verify').focus({preventScroll:true});
+      }));
+    }
+    return group;
+  }
+
+  function coverage() {
     const symbol = id('symbol').value, market = id('market').value, source = id('source').value;
     const matches = row => (!symbol || row.symbol === symbol) && (!market || (row.market || venue(row)) === market);
     const history = data.days.filter(row => matches(row) && (!source || row.name === source));
     calendar(history);
     const rows = history.filter(row => row.day === id('day').value);
     id('total').textContent = `可测 ${rows.filter(known).length} / ${rows.length}`;
-    table('coverage', ['交易对','数据源','应有','实有','缺口','覆盖率','更新时间'], rows.map(r => [
+    table('coverage', ['交易对','数据源','应有','实有','缺口','覆盖率','更新时间','追溯'], rows.map(r => [
       r.symbol, sources[r.name] || r.name, number(r.expected), number(r.count),
       element('span', number(r.missing), r.missing ? 'neutral' : ''),
-      progress(known(r) ? r.expected-r.missing : null, r.expected, '覆盖率'), timeText(r.updated)
+      progress(known(r) ? r.expected-r.missing : null, r.expected, '覆盖率'), timeText(r.updated), trace(r)
     ]), '该日暂无符合筛选的巡检记录');
+  }
+
+  async function report() {
+    reportRequest?.abort();
+    const ctrl = reportRequest = new AbortController();
+    for (const b of id('period').children) b.setAttribute('aria-pressed', b.dataset.period === period);
+    const query = new URLSearchParams({view:'report',day:id('day').value,period});
+    for (const name of ['symbol','market']) if (id(name).value) query.set(name, id(name).value);
+    if (id('report').dataset.selection !== String(query)) {
+      id('report').dataset.selection = query;
+      id('report').replaceChildren();
+      id('report').scrollTop = 0;
+      id('range').textContent = '正在汇总…';
+    }
+    try {
+      const result = await request(`/api/quality?${query}`,ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      id('range').textContent = `${result.start} — ${result.end} UTC · 已计算 ${result.computed} / ${result.days} 天`;
+      table('report',['交易对','市场','已知应有','已知实有','缺口','覆盖率','无依据 · 来源日'],result.rows.map(r => [
+        r.symbol, venues[r.market], number(r.expected),number(r.count),
+        element('span',number(r.missing),r.missing ? 'neutral' : ''),progress(r.count,r.expected,'已知覆盖率'),number(r.unknown)
+      ]),'所选区间暂无已计算的报告，可在每日覆盖中提交重算');
+    } catch {
+      if (ctrl.signal.aborted) return;
+      id('range').textContent = '报告暂不可用，请刷新';
+      id('report').replaceChildren();
+    }
+  }
+
+  function jobRows(rows) {
+    table('jobs', ['归档日 · UTC','交易对','市场','触发','已核对','补入','差异','状态','更新 · 北京时间'], rows.map(r => [
+      r.day, r.symbol, `${venues[r.market]} ${r.frame || '1m'}`, r.mode === 'auto' ? '自动' : '手动',
+      number(r.checked), number(r.inserted), r.different ? action(`差异 ${number(r.different)}`,'diff',r.id,
+        () => evidence({symbol:r.symbol,market:r.market,day:r.day,frame:r.frame || '1m'},r.id)) : number(r.different),
+      status(r), timeText(r.updated,true)
+    ]), '暂无核对任务');
+  }
+
+  function pager(key, position, {total,limit,rows}, go) {
+    id(key+'-page').textContent = total ? `${number(position+1)}–${number(position+rows.length)} / ${number(total)}` : '0 条';
+    id(key+'-prev').disabled = !position;
+    id(key+'-next').disabled = position+limit >= total;
+    id(key+'-prev').onclick = () => go(Math.max(0,position-limit));
+    id(key+'-next').onclick = () => go(position+limit);
+  }
+
+  async function jobs() {
+    jobRequest?.abort();
+    const day = id('day').value;
+    id('job-mode').options[1].text = `${day} UTC`;
+    id('job-pager').hidden = id('job-mode').value !== 'day';
+    if (id('job-pager').hidden) {
+      id('jobs').dataset.selection = '';
+      return jobRows(data.jobs);
+    }
+    const ctrl = jobRequest = new AbortController();
+    const query = new URLSearchParams({view:'jobs',day,offset:jobOffset});
+    id('job-prev').disabled = id('job-next').disabled = true;
+    if (id('jobs').dataset.selection !== String(query)) {
+      id('jobs').dataset.selection = query;
+      id('job-page').textContent = '加载中…';
+      id('jobs').replaceChildren();
+    }
+    try {
+      const page = await request(`/api/quality?${query}`,ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      jobRows(page.rows);
+      pager('job',jobOffset,page,n => { jobOffset = n; jobs(); });
+    } catch {
+      if (ctrl.signal.aborted) return;
+      id('job-page').textContent = '核对记录暂不可用，请刷新';
+      id('jobs').replaceChildren();
+    }
+  }
+
+  function field(bar, index) {
+    const value = bar?.[index];
+    if (value == null) return '—';
+    return index === 0 || index === 6 ? `${timeText(value,true)} (${value})` : String(value);
+  }
+
+  function comparisons(rows) {
+    const differences = rows.flatMap(r => (r.fields.length ? r.fields : [null]).map(i => [
+      timeText(r.opened,true), i == null ? '格式异常' : barLabels[i] || `字段 ${i}`,
+      element('span',field(r.local,i),'neutral'),field(r.official,i)
+    ]));
+    table('evidence',['开盘时间','差异字段','核对时本地值','官方值'],differences,'该任务未保留差异明细，请重新核对');
+  }
+
+  function revisions(rows) {
+    const labels = {legacy:'旧版',websocket:'实时推送',rest:'REST',daily:'官方日包'};
+    table('evidence',['开盘时间','版本','来源','接收时间','开 / 收','高 / 低','成交量','成交额','成交笔数','主动买入量','主动买入额'],
+      rows.map(r => [timeText(r.opened,true), `#${r.revision}`, labels[r.source] || r.source, timeText(r.received,true),
+        `${field(r.bar,1)} / ${field(r.bar,4)}`, `${field(r.bar,2)} / ${field(r.bar,3)}`,
+        ...[5,7,8,9,10].map(i => field(r.bar,i))]), '未找到当日修订记录，可在回放中查看已收盘的 K 线');
+  }
+
+  async function evidence(target, job, position=0) {
+    detailRequest?.abort();
+    const ctrl = detailRequest = new AbortController();
+    const query = new URLSearchParams(job ? {view:'diff',id:job,offset:position} : {view:'revisions',...target,offset:position});
+    id('title').textContent = job ? `官方差异 · #${job}` : 'K 线修订记录';
+    id('description').textContent = `${target.symbol} · ${venues[target.market]} ${target.frame} · ${target.day} UTC · 明细为北京时间。`
+      + (job ? '按 K 线分页，一根可有多个差异字段，未覆盖原值。' : '仅显示发生过修订的 K 线及其各个版本，旧版可能缺少接收时间。');
+    id('detail-history').hidden = typeof HistoryDesk.locate !== 'function';
+    id('detail-history').onclick = () => { id('detail').close(); HistoryDesk.locate(target); };
+    id('detail-page').textContent = '加载中…';
+    id('detail-prev').disabled = id('detail-next').disabled = true;
+    id('evidence').replaceChildren();
+    if (!id('detail').open) id('detail').showModal();
+    try {
+      const page = await request(`/api/quality?${query}`,ctrl.signal);
+      if (ctrl.signal.aborted || !id('detail').open) return;
+      if (job) comparisons(page.rows);
+      else revisions(page.rows);
+      pager('detail',position,page,n => evidence(target,job,n));
+    } catch {
+      if (!ctrl.signal.aborted) id('detail-page').textContent = '明细暂不可用，请重新打开';
+    }
+  }
+
+  function draw() {
+    const market = id('market').value;
+    selectDay();
     const timing = v => v ? `${price(v.mean,1)} / ${number(v.peak)}` : '—';
     table('timing', ['市场','来源','数据流','接收','处理','归档'], (data.delays || []).filter(r => !market || r.market === market)
       .map(r => [venues[r.market] || r.market, r.source, r.kind, timing(r.receive), timing(r.process), timing(r.archive)]), '等待采集样本');
@@ -283,13 +503,24 @@ window.QualityDesk = (() => {
     const first = !data;
     if (first) init();
     data = payload;
-    const midnight = Date.parse(data.today+'T00:00:00Z');
-    dates = Array.from({length:30}, (_, i) => new Date(midnight-(30-i)*86400000).toISOString().slice(0,10));
+    const latest = shift(data.today,-1), last = data.end || latest, earliest = data.earliest || '2017-01-01';
+    const changed = dates && last !== dates.at(-1);
+    dates = Array.from({length:30}, (_, i) => shift(last,i-29));
+    const calendarEnd = id('end');
+    calendarEnd.min = earliest;
+    calendarEnd.max = latest;
+    if (first || changed || calendarEnd !== document.activeElement) calendarEnd.value = last;
+    id('earlier').disabled = dates[0] <= earliest;
+    id('later').disabled = last >= latest;
+    id('latest').disabled = last >= latest && !end;
+    id('auto').hidden = typeof data.auto !== 'boolean';
+    id('auto').setAttribute('aria-pressed', Boolean(data.auto));
+    id('auto').textContent = `每日自动 · ${data.auto ? '开' : '关'}`;
     id('window').textContent = `${dates[0]} — ${dates.at(-1)} · UTC`;
-    const metrics = [['近 30 日已知缺口 · 点','missing','neutral'],['待核查成交 · 段','pending','neutral'],
+    const metrics = [['区间已知缺口 · 点','missing','neutral'],['待核查成交 · 段','pending','neutral'],
       ['累计补入成交 · 条','recovered','up'],['未能恢复 · 段','failed','down']];
     id('stats').replaceChildren(...metrics.map(([label, key, tone]) => {
-      const group = element('div'), value = data.summary[key];
+      const group = element('div'), value = key === 'missing' && !data.days.some(known) ? null : data.summary[key];
       group.append(element('dt', label), element('dd', number(value), value ? tone : ''));
       return group;
     }));
@@ -297,20 +528,17 @@ window.QualityDesk = (() => {
     if (id('symbol').value) symbols.add(id('symbol').value);
     options(id('symbol'), [['','全部币种'], ...[...symbols].sort().map(s => [s,s])]);
     options(id('source'), [['','全部数据源'], ...Object.entries(sources)]);
-    options(id('day'), [...dates].reverse().map(day => [day,day+' UTC']));
+    options(id('day'), [...dates].reverse().filter(d => d>=earliest).map(day => [day,day+' UTC']));
+    if (changed) id('day').value = last;
     const date = id('verify-day');
-    date.min = dates[0];
-    date.max = dates.at(-1);
+    date.min = earliest;
+    date.max = latest;
     if (first) date.value = date.max;
     const selected = id('verify-symbol').value;
     const removed = selected && !data.symbols.includes(selected) ? [[selected,`${selected} · 已移除`]] : [];
     options(id('verify-symbol'), data.symbols.length || removed.length
       ? [...data.symbols.map(s => [s,s]), ...removed] : [['','暂无可核对币种']]);
-    table('jobs', ['归档日 · UTC','交易对','市场','已核对','补入','差异','状态','更新时间'], data.jobs.map(r => [
-      r.day, r.symbol, venues[r.market], number(r.checked), number(r.inserted),
-      element('span', number(r.different), r.different ? 'neutral' : ''), status(r), timeText(r.updated)
-    ]), '暂无核对任务');
     draw();
   }
-  return { render };
+  return { render, url };
 })();

@@ -42,7 +42,7 @@ RUN pip install --no-cache-dir --requirement requirements.txt
 COPY admin.py atomic_file.py archive.py archive_metrics.py bridge.py collector.py compaction.py container_health.py health.py releases.py storage.py verifier.py web.py ./
 COPY history.py insights.py research.py ./
 COPY backup.py ingress.py maintenance.py operations.py series_quality.py stream_quality.py ./
-COPY quality.py official.py trade_repair.py ./
+COPY quality.py quality_calendar.py quality_evidence.py official.py trade_repair.py ./
 COPY alerts.py notifier.py workstation.py ./
 COPY lab.py performance.py replay.py ./
 COPY skills/nofx-futures-analysis/scripts ./skills/nofx-futures-analysis/scripts

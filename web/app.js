@@ -715,7 +715,7 @@ async function refresh(enter = false) {
         if (controller === activeRequest) Maintenance.render(maintenance);
       }
       if (state.view === 'quality') {
-        const quality = await request('/api/quality', controller.signal);
+        const quality = await request(QualityDesk.url?.() || '/api/quality', controller.signal);
         if (controller === activeRequest) QualityDesk.render(quality);
       }
       if (state.view === 'alerts') await AlertDesk.open(controller.signal);

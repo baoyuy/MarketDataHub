@@ -1,6 +1,7 @@
 """MarketDataHub dashboard, read APIs, and permanent watchlist management."""
 
 import argparse
+import gzip
 import json
 import math
 import mimetypes
@@ -476,6 +477,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def send_bytes(self, body, content_type, status=HTTPStatus.OK, *, cookie=None, filename=None):
         self.send_response(status)
+        if (status == HTTPStatus.OK and urlparse(self.path).path == '/api/quality'
+                and self.command in ('GET','HEAD') and len(body) > 8192):
+            self.send_header('Vary', 'Accept-Encoding')
+            if 'gzip' in (s.strip().lower() for s in self.headers.get('Accept-Encoding','').split(',')):
+                body = gzip.compress(body,compresslevel=1,mtime=0)
+                self.send_header('Content-Encoding','gzip')
         if status != HTTPStatus.NO_CONTENT:
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))

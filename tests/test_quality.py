@@ -87,6 +87,8 @@ class QualityTests(unittest.TestCase):
             quality.check_one(self.db, self.root, self.stop)
         job = quality.status(self.db, END)['jobs'][0]
         self.assertEqual([job[k] for k in ('state','checked','inserted','different')], ['done',3,1,1])
+        diff, = quality.query(self.db, END, dict(view='diff',id=str(job['id'])))['rows']
+        self.assertEqual((diff['fields'],diff['local'][4],diff['official'][4]),([4],'101','99'))
         self.assertEqual([r[4] for r in storage.bars_from(self.db, S, '1m', T, END)], ['101']*3)
         self.assertEqual(self.db.execute("SELECT count(*) FROM candle_revisions WHERE source='daily'").fetchone()[0], 1)
 
@@ -136,13 +138,87 @@ class QualityTests(unittest.TestCase):
     def test_reject_today_unknown_symbol_and_duplicate_jobs(self):
         with self.db:
             quality.change(self.db, self.request, END)
-            for changes in ({'day':storage.event_day(END)}, {'day':'2023-05-02'}, {'market':'other'},
+            for changes in ({'day':storage.event_day(END)}, {'day':'2016-12-31'}, {'market':'other'},
                             {'symbol':'AAAUSDT'}, {'junk':1}, {}):
                 with self.assertRaises(ValueError):
                     quality.change(self.db, dict(self.request, **changes), END)
         empty=sqlite3.connect(':memory:')
         self.addCleanup(empty.close)
         self.assertEqual(quality.status(empty, END)['days'], [])
+
+    def test_historical_calendar_manual_reaudit_and_jobs(self):
+        later = END+400*storage.DAY
+        self.window(T)
+        with self.db:
+            quality.change(self.db, dict(action='audit',day=DAY), later)
+            quality.change(self.db, self.request,later)
+        quality.schedule(self.db,later)
+        self.assertFalse(quality.status(self.db,later)['days'])
+        page = quality.query(self.db,later,dict(end=DAY))
+        self.assertEqual(page['end'],DAY)
+        self.assertTrue(page['days'])
+        job, = quality.query(self.db,later,dict(view='jobs',day=DAY))['rows']
+        self.assertEqual(job['mode'],'manual')
+        self.assertTrue(quality.query(self.db,later,dict(view='report',period='month',day=DAY))['computed'])
+        for args in [dict(end='bad'),dict(end=storage.event_day(later)),dict(view='jobs',day=DAY,offset='-1')]:
+            with self.assertRaises(ValueError):
+                quality.query(self.db,later,args)
+
+    def test_automatic_verification_is_bounded_idempotent_and_persistent(self):
+        self.window(T)
+        stamp = END+360*M
+        self.assertIsNone(quality.plan_daily(self.db,stamp-1))
+        self.assertEqual(quality.plan_daily(self.db,stamp),1)
+        self.assertIsNone(quality.plan_daily(self.db,stamp))
+        self.assertEqual(quality.status(self.db,stamp)['jobs'][0]['mode'],'auto')
+        with patch.object(quality,'now_ms',return_value=stamp), self.assertLogs(level='ERROR'), \
+                patch('official.load',side_effect=OSError):
+            quality.check_one(self.db,self.root,self.stop)
+        self.assertIsNone(quality.plan_daily(self.db,stamp+359*M))
+        self.assertEqual(quality.plan_daily(self.db,stamp+360*M),2)
+        with patch('official.load',return_value=dict(rows=[bar(0)],checksum='b'*64,total=1)):
+            quality.check_one(self.db,self.root,self.stop)
+        self.assertIsNone(quality.plan_daily(self.db,stamp+720*M))
+        with self.db:
+            quality.change(self.db,dict(action='auto',enabled=False),stamp)
+            with self.assertRaises(ValueError):
+                quality.change(self.db,dict(action='auto',enabled='0'),stamp)
+        quality.initialize(self.db)
+        self.assertFalse(quality.status(self.db,stamp)['auto'])
+        self.assertIsNone(quality.plan_daily(self.db,stamp+storage.DAY))
+        with self.db:
+            quality.change(self.db,dict(action='auto',enabled=True),stamp)
+        self.assertEqual(quality.plan_daily(self.db,stamp+storage.DAY),3)
+
+    def test_disabling_auto_cancels_inflight_without_touching_manual(self):
+        self.window(T)
+        stamp = END+360*M
+        quality.plan_daily(self.db,stamp)
+        def disable(*args, **kw):
+            with self.db:
+                quality.change(self.db,dict(action='auto',enabled=False),stamp+1)
+                quality.change(self.db,dict(self.request,market='spot'),stamp+1)
+            return dict(rows=[bar(1)],checksum='b'*64,total=1)
+        with patch('official.load',side_effect=disable):
+            quality.check_one(self.db,self.root,self.stop)
+        self.assertFalse(storage.bars_from(self.db,S,'1m',T,END))
+        states = [j['state'] for j in quality.status(self.db,stamp)['jobs']]
+        self.assertEqual(states,['pending','error'])
+        with patch('official.load',return_value=dict(rows=[bar(2)],checksum='a'*64,total=1)):
+            quality.check_one(self.db,self.root,self.stop)
+        self.assertEqual(len(storage.bars_from(self.db,S,'spot_1m',T,END)),1)
+
+    def test_manual_errors_do_not_consume_automatic_budget_and_old_days_are_partial(self):
+        self.window(T)
+        with self.db:
+            for _ in range(5):
+                self.db.execute("INSERT INTO official_jobs(symbol,market,day,state,updated) VALUES(?,?,?,'error',?)",
+                                (S,'futures',DAY,END))
+            self.db.execute('INSERT INTO coverage_days VALUES(?,?,?)',(DAY,END,storage.encode([
+                dict(symbol=S,name='1m',count=1,expected=1,missing=0)])))
+        self.assertIsNotNone(quality.plan_daily(self.db,END+360*M))
+        rows = quality.status(self.db,END)['days']
+        self.assertTrue(any(row['name']=='4h' and row['missing'] is None for row in rows))
 
     def test_late_stream_print_consumes_jump_before_live_filter(self):
         with self.db:
