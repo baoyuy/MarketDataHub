@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/technicals.css">
   <link rel="stylesheet" href="/monitor.css">
   <link rel="stylesheet" href="/history.css">
+  <link rel="stylesheet" href="/warehouse.css">
   <link rel="stylesheet" href="/workstation.css">
   <link rel="stylesheet" href="/alerts.css">
   <link rel="stylesheet" href="/performance.css">
@@ -29,6 +30,7 @@
   <script src="/monitor.js" defer></script>
   <script src="/integrity.js" defer></script>
   <script src="/history.js" defer></script>
+  <script src="/warehouse.js" defer></script>
   <script src="/workstation.js" defer></script>
   <script src="/alerts.js" defer></script>
   <script src="/replay.js" defer></script>
@@ -88,6 +90,7 @@
         <a href="#radar"><i data-icon="radar"></i>市场雷达</a>
         <a href="#alerts"><i data-icon="bell"></i>异动提醒</a>
         <a href="#history"><i data-icon="history"></i>历史回放</a>
+        <a href="#warehouse"><i data-icon="database"></i>研究仓库</a>
         <a href="#forecasts"><i data-icon="target"></i>预测核验</a>
         <a href="#quality"><i data-icon="check"></i>数据质量</a>
         <a href="#system"><i data-icon="pulse"></i>系统状态</a>
@@ -216,6 +219,7 @@
     <section id="radar" hidden></section>
     <section id="alerts" aria-label="异动提醒与大单监控" hidden></section>
     <section id="history" hidden></section>
+    <section id="warehouse" aria-label="研究数据仓库" hidden><div id="warehouse-panel"></div></section>
     <section id="quality-center" hidden></section>
     <div id="forecast-nav" hidden>
       <a href="#forecasts"><i data-icon="target"></i>预测表现</a>

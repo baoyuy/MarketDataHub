@@ -181,8 +181,10 @@ def database(path=None, initialize=False):
         maintenance.initialize(connection)
         import capacity
         import scrub
+        import warehouse
         capacity.initialize(connection)
         scrub.initialize(connection)
+        warehouse.initialize(connection)
         if connection.execute("SELECT value FROM settings WHERE key='watch_seeded'").fetchone() is None:
             stamp = now_ms()
             connection.executemany('INSERT OR IGNORE INTO watch_config VALUES(?,?,?)',

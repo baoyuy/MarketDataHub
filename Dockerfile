@@ -42,7 +42,7 @@ RUN pip install --no-cache-dir --requirement requirements.txt
 COPY admin.py atomic_file.py archive.py archive_metrics.py bridge.py collector.py compaction.py container_health.py health.py releases.py storage.py verifier.py web.py ./
 COPY history.py insights.py research.py ./
 COPY backup.py ingress.py maintenance.py operations.py series_quality.py stream_quality.py ./
-COPY capacity.py cold_storage.py scrub.py ./
+COPY capacity.py cold_storage.py scrub.py pressure.py warehouse.py ./
 COPY quality.py quality_calendar.py quality_evidence.py official.py trade_repair.py ./
 COPY gap_jobs.py telemetry.py diagnostics.py ./
 COPY alerts.py notifier.py workstation.py ./

@@ -91,7 +91,7 @@ window.Integrity = (() => {
       return block;
     }));
     const state = {disabled:'未配置定时备份', working:'正在创建', verified:'已通过校验', error:'失败'}[backup.state];
-    byId('audit-backup').textContent = `行情备份 · ${state || '未知'}　上次校验通过 ${timeText(backup.lastSuccess, true)} UTC+8　${backup.error || ''}`;
+    byId('audit-backup').textContent = `行情备份 · ${state || '未知'}　上次创建完成 ${timeText(backup.lastSuccess, true)} UTC+8　可恢复至 ${backup.cutoff ? timeText(backup.cutoff, true) + ' UTC+8' : '未知'}　${backup.error || ''}`;
     draw();
   }
   return { render };

@@ -3,6 +3,7 @@ import json
 import math
 import sqlite3
 import unittest
+from pathlib import Path
 
 import lab
 import lab_factors
@@ -105,6 +106,23 @@ class FactorTests(unittest.TestCase):
         self.assertIsNone(ctx.values(bars(), END+6, START)['盘口失衡'])
         ctx, _ = self.load()
         self.assertEqual(ctx.values(bars(), END, START)['全市场账户比偏离'], 1)
+
+    def test_archived_terminal_depth_and_liquidations_use_actual_receipts_once(self):
+        db = storage.database(Path(':memory:'), initialize=True)
+        self.addCleanup(db.close)
+        self.db = db
+        with db:
+            db.execute('INSERT INTO warehouse_depth VALUES(?,?,?,?,?,?,?,?,?,?)',
+                       (ETH,END-60000,END+1,END-500,300,100,80,50,.325,1.5))
+            db.execute('INSERT INTO warehouse_force VALUES(?,?,?,?,?,?)',(ETH,SIGNAL,END+1,100,250,2))
+            db.execute("INSERT INTO alert_tape VALUES(NULL,'liquidation',?,'futures',?,'short',125,2,250,'demo')",(ETH,SIGNAL))
+        ctx, _ = self.load('asof')
+        for name,value in [('盘口失衡',.5),('强平快照净额',150)]:
+            self.assertIsNone(ctx.values(bars(), END+1, START)[name])
+            self.assertEqual(ctx.values(bars(), END+2, START)[name],value)
+        self.assertEqual(ctx.coverage(START,END)['depth'],dict(count=1,first=SIGNAL,last=SIGNAL))
+        ctx, _ = self.load('latest')
+        self.assertEqual(ctx.values(bars(), END, START)['强平快照净额'],150)
 
     def test_funding_only_on_settlement_and_within_continuous_sample(self):
         # Use actual settlement millisecond offsets, not clock-rounded timestamps.

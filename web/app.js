@@ -593,7 +593,7 @@ function receiveCandles(payload, streamed = false) {
   renderCandles();
 }
 
-const independentPages = ['system', 'history', 'radar', 'alerts', 'quality'];
+const independentPages = ['system', 'history', 'radar', 'alerts', 'quality', 'warehouse'];
 const pages = ['market', 'forecasts', 'lab', 'workstation', ...independentPages];
 
 function view() {
@@ -603,6 +603,7 @@ function view() {
 
 function navigate() {
   if (state.view === 'history') HistoryDesk.close();
+  if (state.view === 'warehouse') Warehouse.close();
   if (state.view === 'workstation') Workstation.close();
   if (state.view === 'alerts') AlertDesk.close();
   if (state.view === 'lab') Lab.close();
@@ -720,6 +721,10 @@ async function refresh(enter = false) {
       }
       if (state.view === 'alerts') await AlertDesk.open(controller.signal);
       if (state.view === 'history' && (enter || !byId('history-form'))) HistoryDesk.open(state.symbol);
+      if (state.view === 'warehouse') {
+        byId('data-note').textContent = '按 UTC 日期查仓 · 明细北京时间 UTC+8 · 索引状态每 15 秒刷新';
+        Warehouse.open(state.symbol, state.symbols);
+      }
       if (state.view === 'radar') {
         const radar = await request('/api/radar', controller.signal);
         if (!controller.signal.aborted) Monitor.radar(radar);

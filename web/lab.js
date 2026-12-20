@@ -91,6 +91,7 @@ window.Lab = (() => {
         <article class="panel lab-block">
           <div class="panel-heading"><h2>因子有效性</h2><span class="tag" id="lab-forward"></span></div>
           <div id="lab-factors" class="table-wrap lab-stack"></div>
+          <p class="note" id="lab-coverage-note"></p>
           <p class="note">覆盖率按全部候选窗口计算。IC 衡量因子与后续毛涨跌幅的相关性，至少需 6 对观测且双方有波动。只有方向因子统计非零信号的命中率，未来走平算未命中。缺失不记为零。</p>
         </article>
         <article class="panel">
@@ -411,6 +412,10 @@ window.Lab = (() => {
   }
 
   function factors(p) {
+    const warehouse = p.warehouse;
+    const span = ({count:n, first, last}) => n ? `${n}/${p.expected} 根（${time(first)} 至 ${time(last)}）` : '无归档观测';
+    get('coverage-note').textContent = !warehouse ? '旧实验未记录归档覆盖。' :
+      `${result.warehouseState === 'idle' ? '已索引当前归档' : '归档索引未完成，数据可能不全'} · 盘口 ${span(warehouse.depth)} · 强平 ${span(warehouse.force)}。仅统计有观测的时间格；缺桶、未观测或接收晚于入场均可能导致无有效样本。强平为公开快照，非市场总量。`;
     get('forward').textContent = `${count(p.candidates)} 个候选窗口 · 前瞻 ${result.hold} 根 · ${result.frame}`;
     table('factors', ['因子','有效样本','覆盖率','IC','方向信号','命中率'], [...p.factors, ...p.extraFactors].map(row => {
       const ic = element('span', ratio(row.ic), `lab-ic ${side(row.ic)}`);

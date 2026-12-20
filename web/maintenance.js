@@ -69,6 +69,9 @@ window.Maintenance = (() => {
       </article>
       <article class="panel ops-wide" id="ops-backup">
         <div class="panel-heading"><h2>行情备份与恢复演练</h2><span class="tag" id="ops-backup-status"></span></div>
+        <dl id="ops-recovery" class="ops-stats" aria-label="行情快照恢复点，时间为 UTC+8"></dl>
+        <p class="note" id="ops-recovery-note"></p>
+        <p id="ops-recovery-warning" class="neutral" role="status" hidden></p>
         <p class="note" id="ops-backup-note"></p>
         <div class="ops-controls">
           <div>
@@ -178,8 +181,9 @@ window.Maintenance = (() => {
       ? '<0.1 天' : `${price(c.remainingDays,1)} 天`;
     stats('capacity', [['磁盘总量', bytes(c.totalBytes)], ['剩余空间', bytes(c.freeBytes)], ['安全预留', bytes(c.reserveBytes)],
       ['预计日增', bytes(c.dailyBytes)], ['预计可用', days]]);
-    id('warning').hidden = !c.warning && !c.spike;
-    id('warning').textContent = [c.warning, c.spike && !c.warning?.includes('突增') && '近一小时占用突增'].filter(Boolean).join(' · ');
+    const protection = c.pressure?.level && `${c.pressure.label} · ${c.pressure.guidance}`;
+    id('warning').hidden = !c.warning && !c.spike && !protection;
+    id('warning').textContent = [protection, c.warning, c.spike && !c.warning?.includes('突增') && '近一小时占用突增'].filter(Boolean).join(' · ');
     const delta = value => (value > 0 ? '+' : '') + bytes(value);
     const metrics = [['磁盘整体','diskBytes'], ['行情数据','dataBytes'], ['归档','archiveBytes','muted'], ['主库','dbBytes','muted'],
       ['WAL','walBytes','muted'], ['接收缓冲','spoolBytes','muted'], ['合并节省','savedBytes']];
@@ -411,13 +415,32 @@ window.Maintenance = (() => {
   function snapshot() {
     const row = data.backup.snapshots.find(item => item.name === id('snapshot').value);
     id('snapshot-info').hidden = !row;
-    if (row) stats('snapshot-info', [['归档行数', number(row.rows)], ['归档总量', bytes(row.bytes)],
+    if (row) stats('snapshot-info', [['所选快照截止 · UTC+8', row.cutoff ? timeText(row.cutoff, true) : '旧快照 · 未知'],
+      ['归档行数', number(row.rows)], ['归档总量', bytes(row.bytes)],
       ['复制分片', bytes(row.copiedBytes)], [`复用 ${number(row.reusedParts)} 片`, bytes(row.reusedBytes)]]);
     lock();
   }
 
+  function recovery(record = {}) {
+    const ms = record.unprotectedMs;
+    const duration = !Number.isFinite(ms) ? '未知' : ms < 60000 ? '不到 1 分钟'
+      : ms < 3600000 ? `${Math.floor(ms/60000)} 分钟` : `${Math.floor(ms/3600000)} 小时 ${Math.floor(ms/60000)%60} 分`;
+    const checked = stamp => stamp ? timeText(stamp, true) : '暂无记录';
+    stats('recovery', [['快照数据截止', record.cutoff ? checked(record.cutoff) : '未知'],
+      ['未保护时长', duration, record.guidance || !Number.isFinite(ms) ? 'neutral' : 'up'],
+      ['上次创建完成', checked(record.lastSuccess)], ['上次复核通过', checked(record.lastVerified)],
+      ['上次演练通过', checked(record.lastDrill)]]);
+    const snapshots = [['截止',record.recoverySnapshot],['复核',record.verifiedSnapshot],['演练',record.drillSnapshot]]
+      .filter(([, name]) => name).map(([key, name]) => `${key}：${name}`);
+    id('recovery-note').textContent = ['UTC+8 · 未保护时长从接收缓冲核对时算起。复核和演练不推进截止时间。',
+      ...snapshots].join('　');
+    id('recovery-warning').hidden = !record.guidance;
+    id('recovery-warning').textContent = record.guidance || '';
+  }
+
   function backup() {
     const {configured, snapshots, jobs, scheduledBusy} = data.backup;
+    recovery(data.backup.recovery);
     const active = jobs.find(job => ['pending','running'].includes(job.state));
     id('backup-status').textContent = scheduledBusy ? '定时备份进行中' : active ? tasks[active.operation]+states[active.state]
       : configured ? modes[data.backup.mode] : '备份目录未就绪';

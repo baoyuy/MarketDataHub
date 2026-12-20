@@ -9,6 +9,7 @@ from http.client import HTTPException
 from urllib.error import HTTPError
 
 import quality_calendar as calendar
+import pressure
 import series_quality
 import storage
 from storage import DAY, DERIVATIVES, WIDTH, encode, event_day, now_ms, public, watchlist
@@ -141,6 +142,8 @@ def _pressure(db, now):
         info = json.loads(beat[1])
         if not -5000 <= now-beat[0] <= 30_000:
             return '采集心跳异常，等待恢复'
+        if info.get('diskLevel', 0) >= 2:
+            return '磁盘空间不足，自动暂停历史修补，扩容后继续'
         if info.get('restBackoff'):
             return '交易所限流，等待恢复'
         if any((info.get('ingest') or {}).get(k) for k in ('blocked','stalled','waiting')) or info.get('queued',0) >= 6:
@@ -393,9 +396,11 @@ def step(db, request, stop=None):
 def run(stop, request):
     with closing(storage.database()) as db:
         while not stop.is_set():
+            level = pressure.level(storage.DATA)
             try:
-                step(db, request, stop)
+                if level < 2:
+                    step(db, request, stop)
             except Exception:
                 db.rollback()
                 logging.exception('historical gap job delayed')
-            stop.wait(5)
+            stop.wait(20 if level else 5)

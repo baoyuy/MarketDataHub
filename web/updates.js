@@ -109,15 +109,20 @@
     const health = `采集${names[collector] || '未知'} · 验证${names[verifier] || '未知'}${lag ? ` · 归档${lag}` : ''}`;
     const storage = archive?.storage, backup = integrity?.backup;
     const free = Number.isFinite(storage?.freeBytes) ? bytes(storage.freeBytes) : '未知';
-    const last = timestamp(backup?.lastSuccess);
-    const stale = last && (generatedAt || Date.now()) - backup.lastSuccess > 48 * 3600000;
+    const now = generatedAt || Date.now(), last = timestamp(backup?.lastSuccess);
+    const cutoff = last && backup.lastSuccess <= now && backup.cutoff <= backup.lastSuccess && timestamp(backup.cutoff);
+    // A legacy completion time supplies a lower bound on age, not a recovery point.
+    const stale = last && now - (cutoff ? backup.cutoff : backup.lastSuccess) > 48 * 3600000;
     const state = { disabled: backup?.manual ? '手动已校验' : '未启用定时', working: '进行中', error: '定时失败' }[backup?.state];
     const active = backup?.activeJob ? `${backup.activeJob}待完成` : backup?.state === 'working' ? '定时备份进行中' : '';
-    const saved = [active ? `${active}，请完成后再更新` : state, stale && '超过 48 小时', last && `${last.slice(5, 16)} UTC+8`].filter(Boolean);
+    const point = cutoff ? `数据截止 ${cutoff.slice(5, 16)} UTC+8` : last ? '截止未知，请重新备份' : '暂无记录';
+    const gap = cutoff && !stale && `未保护 ${Math.ceil((now-backup.cutoff)/60000)} 分钟`;
+    const saved = [active ? `${active}，请完成后再更新` : state, point, stale ? '超过 48 小时' : gap,
+      cutoff && !stale && backup.guidance && '请核查备份任务'].filter(Boolean);
     return [
       ['服务状态', health, lag || collector !== 'healthy' || verifier !== 'healthy'],
       ['数据盘可用', `${free}${storage?.warning ? ' · 预警' : ''}`, !storage || storage.warning || !storage.freeBytes],
-      ['行情备份', saved.join(' · ') || '暂无记录', active || !last || stale || !(backup?.state === 'verified' || (backup?.manual && backup.state === 'disabled'))]
+      ['行情备份', saved.join(' · '), active || !cutoff || stale || backup?.guidance || !(backup?.state === 'verified' || (backup?.manual && backup.state === 'disabled'))]
     ];
   }
 

@@ -881,6 +881,8 @@ test('maintenance: authenticated jobs, persisted plan, log filtering and respons
   assert.equal((await guest.post('/api/maintenance',{data:{action:'full'}})).status(),401);
   await page.goto(`${url}/#system`);
   await page.locator('#ops-full').waitFor();
+  assert.match(await page.locator('#ops-recovery').innerText(),/未保护时长/);
+  assert.match(await page.locator('#ops-recovery').innerText(),/上次演练通过/);
   assert.ok(await page.locator('#ops-full').isDisabled());
   assert.match(await page.locator('#ops-backup-note').innerText(),/受管一键更新/);
   await execFileAsync('python3',['-B','-c',`
@@ -1410,6 +1412,48 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   await page.locator('#history-page').getByText('第 2 批').waitFor();
   assert.match(await page.locator('#history-message').textContent(),/跨批缺 1 根/);
   assert.deepEqual(errors, []);
+});
+
+test('warehouse: authenticated minute projection, paging, evidence CSV and raw data link', {timeout:30000}, async context => {
+  const {page, url, directory} = await dashboard(context);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const guest = await request.newContext({baseURL:url});
+  context.after(() => guest.dispose());
+  assert.equal((await guest.get('/api/warehouse')).status(),401);
+  await execFileAsync('python3',['-B','-c',`
+from pathlib import Path
+import sys,storage
+db=storage.database(Path(sys.argv[1])/'market.sqlite3',initialize=True)
+t=1735689600000
+with db:
+    db.execute('UPDATE warehouse_state SET seed=NULL,processed=201')
+    db.executemany('INSERT INTO warehouse_minutes VALUES(?,?,?,?,?,?,?,?,?,?)',
+        [('futures','ADAUSDT',t+i*60000,101200,3,100000,0,10,1,t+i*60000+300) for i in range(201)])
+    db.execute('INSERT INTO warehouse_depth VALUES(?,?,?,?,?,?,?,?,?,?)',
+        ('ADAUSDT',t,t+59000,t+58000,150.,50.,60.,20.,.4,2.3))
+db.close()
+`,directory]);
+  await page.goto(`${url}/#warehouse`);
+  await page.locator('#warehouse-symbol').fill('ADAUSDT');
+  await page.locator('#warehouse-day').fill('2025-01-01');
+  await page.locator('#warehouse-query').click();
+  await page.locator('#warehouse-body tr').first().waitFor();
+  assert.equal(await page.locator('#warehouse-body tr').count(),200);
+  await page.locator('#warehouse-groups [data-group=depth]').click();
+  assert.match(await page.locator('#warehouse-body tr').first().innerText(),/40(\.00)?%/);
+  await fitDesk(page,'#warehouse');
+  await page.locator('#warehouse-next').click();
+  await page.locator('#warehouse-page').getByText('第 2 批',{exact:false}).waitFor();
+  assert.equal(await page.locator('#warehouse-body tr').count(),1);
+  const csv = page.waitForResponse(r => r.url().includes('/api/warehouse?') && r.url().includes('format=csv'));
+  await page.locator('#warehouse-csv').click();
+  assert.match(await (await csv).text(),/1735701600000,101200/);
+  await page.locator('#warehouse-raw').click();
+  await page.locator('#history-kind').waitFor();
+  assert.equal(await page.locator('#history-kind').inputValue(),'depth20');
+  assert.equal(await page.locator('#history-symbol').inputValue(),'ADAUSDT');
+  assert.deepEqual(errors,[]);
 });
 
 test('history: authenticated replay, cursor controls and daily exports for a removed pair', { timeout: 30000 }, async (context) => {

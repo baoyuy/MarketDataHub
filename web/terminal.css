@@ -96,7 +96,7 @@ nav a i svg { width:16px; height:16px }
   nav a { font-size:11px }
 }
 
-/* Keep all nine destinations visible, including on a 320px screen. */
+/* Keep every destination visible, including on a 320px screen. */
 @media (min-width:566px) { nav { padding-inline-end:9px } }
 @media (min-width:981px) and (max-width:1620px) {
   .bar-content { gap:clamp(14px,1.65vw,23px) }
@@ -109,8 +109,13 @@ nav a i svg { width:16px; height:16px }
   .bar-content { gap:12px }
   .actions time { display:none }
 }
-@media (max-width:920px) {
+@media (max-width:1050px) {
   nav a i { display:none }
+}
+@media (min-width:981px) and (max-width:1120px) {
+  nav { gap:8px }
+  nav a { font-size:12px }
+  .actions #status { display:none }
 }
 @media (max-width:565px) {
   nav { display:grid; grid-template-columns:repeat(3,1fr); height:auto; margin:10px 0 8px; gap:3px }

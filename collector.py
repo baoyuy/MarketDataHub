@@ -19,6 +19,7 @@ import gap_jobs
 import ingress
 import maintenance
 import operations
+import pressure
 import quality
 import scrub
 import trade_repair
@@ -26,8 +27,9 @@ import compaction
 import series_quality
 import stream_quality
 import telemetry
+import warehouse
 from research import HEAT_SLOTS, HEAT_STEP
-from storage import (CORE, DAY, DERIVATIVES, MINUTE, ROOT, WIDTH, cache_indicators, database,
+from storage import (CORE, DATA, DAY, DERIVATIVES, MINUTE, ROOT, WIDTH, cache_indicators, database,
                      archive_status, frame_start, get, missing_start, now_ms, public, put, queue_event,
                      sample, save_bars, validate_bars, watchlist)
 
@@ -511,9 +513,14 @@ def execute(symbol, task, symbols):
         db.close()
 
 
-def jobs(symbols, now):
+def jobs(symbols, now, disk_level=0):
     for task, seconds in [('clock', 30), ('exchangeInfo', 600), ('fundingInfo', 300), ('market', 300),
                           ('announcements', 300), ('cleanup', 300), ('cleanup_spot', 300), ('series_repair', 15)]:
+        if task == 'series_repair':
+            if disk_level >= 2:
+                continue
+            if disk_level:
+                seconds *= 4
         yield '', task, now+seconds*1000
     for symbol in symbols:
         yield symbol, 'openInterest', now+(7000 if symbol in CORE else 8000)
@@ -542,6 +549,7 @@ def serve():
     threading.Thread(target=quality.run, args=(STOP, request), daemon=True, name='quality').start()
     threading.Thread(target=quality.run, args=(STOP, request, True), daemon=True, name='recent-trades').start()
     threading.Thread(target=gap_jobs.run, args=(STOP, request), daemon=True, name='gap-repair').start()
+    threading.Thread(target=warehouse.run, args=(STOP,), daemon=True, name='warehouse').start()
     maintenance_thread = threading.Thread(target=maintenance.run, args=(STOP,), daemon=True, name='backup')
     maintenance_thread.start()
     threading.Thread(target=alerts.run, args=(STOP,), daemon=True, name='alerts').start()
@@ -581,14 +589,15 @@ def serve():
                         logging.warning('%s %s: %s (retry %ds)', *key, error, delay)
                     else:
                         failures.pop(key, None)
-            for symbol, task, due in jobs(symbols, now):
+            disk_level = pressure.level(DATA)
+            for symbol, task, due in jobs(symbols, now, disk_level):
                 key = symbol, task
                 if key not in active and now >= next_run.get(key, 0) and time.monotonic() >= BACKOFF:
                     next_run[key] = due
                     active[key] = workers.submit(execute, symbol, task, symbols)
             try:
                 with db:
-                    put(db, '', 'collector', now, dict(symbols=symbols,
+                    put(db, '', 'collector', now, dict(symbols=symbols, diskLevel=disk_level,
                         failed=[':'.join(key) for key in failures if not key[0] or key[0] in symbols],
                         waiting=[':'.join(key) for key in sorted(waiting) if key[0] in symbols],
                         ingest=PULSE.snapshot(now, bool(symbols)),

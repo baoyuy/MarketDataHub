@@ -22,6 +22,8 @@
 !archive_metrics.py
 !backup.py
 !capacity.py
+!pressure.py
+!warehouse.py
 !cold_storage.py
 !scrub.py
 !ingress.py

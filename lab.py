@@ -20,7 +20,7 @@ MAX_POINTS = 320
 LOOKBACK = 6
 FACTOR_NAMES = ('6 根动量', '收盘位置', '主动净买额占比', '带方向量比')
 FIELDS = {'symbol', 'frame', 'strategy', 'hold', 'fee', 'slippage', 'oos', 'days', 'start', 'end', 'mode', 'funding'}
-METHOD = 'mdh-lab/1.9.0'
+METHOD = 'mdh-lab/1.10.0'
 
 
 def _integer(value, maximum):
@@ -207,6 +207,7 @@ def _sample(config, bars, start, end, inputs, funding, extras=None):
                 grossPct=100*(gross-1) if count else None,
                 benchmarkPct=100*(benchmark-1) if count else None,
                 equity=_curve(equity) if count else [], trades=list(trades),
+                warehouse=extras.coverage(start, end),
                 extraFactors=[_factor(name, values) for name, values in advanced.items()],
                 factors=[_factor(name, values) for name, values in zip(FACTOR_NAMES, factors)])
 
@@ -270,5 +271,7 @@ def query(db, args, now):
     # missing-value policy. The moving wall clock is NOT a research input.
     digest.update(json.dumps([train, test, walk, warnings], sort_keys=True, separators=(',', ':'),
                              allow_nan=False).encode())
-    return dict(**config, bars=len(bars), missing=missing, train=train, test=test, warnings=warnings,
+    # The collector's global queue can change every second, independently of
+    # any observation used here. Do not put it in the reproducibility key.
+    return dict(**config, warehouseState=extras.index, bars=len(bars), missing=missing, train=train, test=test, warnings=warnings,
                 walkForward=walk, fingerprint=digest.hexdigest(), method=METHOD, build=build, asOf=now, args=dict(args))

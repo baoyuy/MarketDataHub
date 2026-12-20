@@ -5,6 +5,7 @@ import math
 from bisect import bisect_left
 from collections import defaultdict
 
+import warehouse
 from lab_inputs import load_bars
 from research import _number
 from storage import CORE, WIDTH
@@ -133,7 +134,23 @@ class _Context:
         self.versions = {}
         self.settlements = []
         self.forced = {}
+        self.archive = {}
+        self.index = None
         self.spot = self.btc = None
+
+    def recorded(self, t, kind, cutoff):
+        row = self.archive.get(t)
+        received = row and row.get(kind+'Received')
+        if type(received) is not int or received < max(1, t-5000) or (self.asof and received >= cutoff):
+            return None
+        return row
+
+    def coverage(self, start, end):
+        summary = {}
+        for kind in ('depth', 'force', 'trade'):
+            observed = [t for t, row in self.archive.items() if start <= t < end and row[kind+'Received'] is not None]
+            summary[kind] = dict(count=len(observed), first=min(observed,default=None), last=max(observed,default=None))
+        return summary
 
     def _get(self, name, stamp, cutoff):
         chain = self.versions.get((name, stamp))
@@ -167,7 +184,13 @@ class _Context:
             if ratio is not None:
                 result[label] = ratio-1
         result['盘口失衡'] = self._get('depth', end-self.bucket, cutoff)
-        result['强平快照净额'] = self.forced.get(bar.t)
+        # The hot depth bucket and archive are observations of the same book.
+        # Never sum the rolling alert tape and archived liquidation events.
+        depth = self.recorded(bar.t, 'depth', cutoff)
+        if result['盘口失衡'] is None and depth is not None and depth['depthReceived'] >= end-self.bucket-5000:
+            result['盘口失衡'] = depth['imbalance']
+        forced = self.recorded(bar.t, 'force', cutoff)
+        result['强平快照净额'] = (forced['shortUsd']-forced['longUsd'] if forced is not None else self.forced.get(bar.t))
         if all(item.flow is not None and item.quote is not None for item in window[1:]):
             result['6 根 CVD'] = math.fsum(item.flow*item.quote for item in window[1:])
 
@@ -201,6 +224,11 @@ def load(db, config, digest):
     if db is None:
         return ctx
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'warehouse_state' in tables:
+        ctx.index = warehouse.status(db, config['end'])['state']
+        ctx.archive = warehouse.features(db, config['symbol'], config['start'], config['end'], config['step'])
+        for t in sorted(ctx.archive):
+            digest.update(f'archive:{t}:{ctx.archive[t]}\n'.encode())
     if 'series' in tables and (not ctx.asof or 'series_receipts' in tables):
         linked = {'series_heads','series_links','series_revisions'} <= tables
         budget = MAX_REVISIONS

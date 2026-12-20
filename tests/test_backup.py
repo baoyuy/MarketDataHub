@@ -12,6 +12,8 @@ import archive
 import archive_metrics
 import backup
 import compaction
+import ingress
+import maintenance
 import storage
 
 
@@ -123,6 +125,94 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(meta['counts']['pendingRows'], 1)
         self.assertEqual(self.db.execute('SELECT count(*) FROM raw_events').fetchone()[0], 2)
         self.assertEqual(json.loads((self.snapshot/'klines/BTCUSDT/summary.json').read_bytes()), {'version': 1})
+
+    def test_cutoff_is_the_accepted_ingress_attempt_not_the_copy_or_completion(self):
+        self.snapshot.mkdir()
+        cutoff = NOW+100
+        finished = cutoff+2*storage.DAY+1
+        copy = backup._copy_parts
+
+        def drain(_):
+            spool.flush(lambda db, line, stamp: storage.queue_event(
+                db, 'websocket', 'futures', 'BTCUSDT', 'aggTrade', NOW, stamp, {}, 1))
+            clock.return_value = cutoff
+
+        def slow_copy(*args):
+            self.enqueue(2)
+            clock.return_value = finished
+            return copy(*args)
+
+        with closing(ingress.Spool(self.db, ingress.Pulse())) as spool, \
+                patch.object(backup, 'now_ms', return_value=NOW) as clock, \
+                patch.object(backup.time, 'sleep', side_effect=drain), \
+                patch.object(backup, '_copy_parts', side_effect=slow_copy):
+            spool.stage(b'[{}]', NOW)
+            state = backup.daily(self.live, self.snapshot)
+        self.assertEqual(state['lastSuccess'], finished)
+        self.assertEqual(state['cutoff'], cutoff)
+        meta = backup.verify(self.snapshot/storage.event_day(NOW))
+        self.assertEqual((meta['started'], meta['cutoff'], meta['counts']['pendingRows']), (NOW, cutoff, 1))
+        self.assertEqual(storage.archive_status(self.db)['pendingRows'], 2)
+        self.assertEqual(backup.list_snapshots(self.snapshot)[0]['cutoff'], cutoff)
+        summary = maintenance.backup_summary(self.db, self.live, finished)
+        self.assertEqual(summary['state'], 'error')
+        self.assertIn('48 小时', summary['guidance'])
+        self.assertEqual(summary['unprotectedMs'], finished-cutoff)
+
+    def test_manual_recheck_and_drill_do_not_move_recovery_point_or_mask_failure(self):
+        self.snapshot.mkdir()
+        stop = threading.Event()
+
+        def run(action, offset, **fields):
+            now = NOW+offset
+            maintenance.inventory(self.db, self.live, self.snapshot, now)
+            with self.db:
+                self.db.execute('BEGIN IMMEDIATE')
+                maintenance.change(self.db, dict(action=action, **fields), now)
+            with patch.object(backup, 'now_ms', return_value=now), patch.object(maintenance, 'now_ms', return_value=now):
+                self.assertTrue(maintenance.execute_one(self.db, self.live, self.snapshot, stop))
+            return maintenance.status(self.db, self.live, now)['backup']['recovery']
+
+        old = run('full', 0)['recoverySnapshot']
+        created = run('incremental', 1000)
+        self.assertEqual(created['cutoff'], NOW+1000)
+        self.assertNotEqual(created['recoverySnapshot'], old)
+        self.assertIsNone(created['lastVerified'])
+        self.assertIsNone(created['lastDrill'])
+        self.assertEqual(run('verify', 2000, snapshot=old)['lastVerified'], NOW+2000)
+        checked = run('drill', 3000, snapshot=old)
+        self.assertEqual(checked['lastVerified'], NOW+2000)
+        self.assertEqual(checked['lastDrill'], NOW+3000)
+        self.assertEqual(checked['drillSnapshot'], old)
+        self.assertEqual(checked['unprotectedMs'], 2000)
+        with self.assertLogs(level='ERROR'), patch.object(backup, 'execute', side_effect=OSError('private-path')):
+            failed = run('drill', 4000, snapshot=old)
+        self.assertEqual(failed['lastDrill'], NOW+3000)
+        self.assertEqual(failed['lastSuccess'], NOW+1000)
+        self.assertIn('恢复演练未完成', failed['guidance'])
+        self.assertNotIn('private-path', str(failed))
+
+    def test_legacy_backup_has_unknown_cutoff_and_invalid_metadata_is_rejected(self):
+        self.snapshot.mkdir()
+        name = storage.event_day(NOW)
+        with patch.object(backup, 'now_ms', return_value=NOW):
+            state = backup.daily(self.live, self.snapshot)
+        path = self.snapshot/name
+        meta = backup.verify(path)
+        for value in (True, NOW-1, 'unknown', None, 253402300800000):
+            storage.atomic_json(path/backup.MANIFEST, dict(meta, cutoff=value))
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, '截止时间'):
+                backup.verify(path)
+            self.assertEqual(backup.list_snapshots(self.snapshot), [])
+        del meta['cutoff'], state['cutoff']
+        storage.atomic_json(path/backup.MANIFEST, meta)
+        storage.atomic_json(self.live/backup.STATUS, state)
+        self.assertEqual(backup.restore(path, self.restored), meta)
+        self.assertNotIn('cutoff', backup.list_snapshots(self.snapshot)[0])
+        saved = maintenance.backup_summary(self.db, self.live, NOW+1000)
+        self.assertIsNone(saved['cutoff'])
+        self.assertIsNone(saved['unprotectedMs'])
+        self.assertIn('暂无可证明', saved['guidance'])
 
     def test_corrupt_snapshot_or_ledger_cannot_be_restored(self):
         name = 'klines/BTCUSDT/summary.json'

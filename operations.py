@@ -8,6 +8,7 @@ import archive_metrics
 import capacity as disk_capacity
 import gap_jobs
 import maintenance
+import pressure
 import scrub
 import series_quality
 import stream_quality
@@ -133,7 +134,7 @@ def conditions(db, data, now, archive=None, ingest=None):
         _, archive['compaction'] = maintenance._latest(db, 'compaction')
     capacity = archive.get('storage') or archive_metrics.capacity(db, data, now)
     merge = archive.get('compaction') or {}
-    saved = result['backup'] = maintenance.backup_summary(db, data)
+    saved = result['backup'] = maintenance.backup_summary(db, data, now)
     issues = {}
     if heartbeat is not None:
         if collector.get('failed') or collector.get('restBackoff'):
@@ -146,10 +147,14 @@ def conditions(db, data, now, archive=None, ingest=None):
         if ingest.get('blocked'):
             issues['行情入库受阻'] = (2, '行情批次尚未提交，正在重试')
     forecast = disk_capacity.warning(db, data, now)
-    if capacity['warning'] or forecast:
-        free = capacity.get('freeBytes')
-        critical = free is None or free < max(1024**3, ((capacity.get('totalBytes') or 0)+9)//10)
-        issues['磁盘容量'] = (2 if critical else 1, capacity['warning'] or forecast)
+    previous = collector.get('diskLevel') if heartbeat and -5000 <= now-heartbeat <= 30_000 else None
+    band = pressure.summary(capacity.get('totalBytes'), capacity.get('freeBytes'), previous)
+    result['diskPressure'] = band
+    if capacity['warning'] or forecast or band['level'] >= 2:
+        text = capacity['warning'] or forecast or '磁盘空间等待恢复'
+        if band['level'] >= 2:
+            text += ' · '+band['guidance']
+        issues['磁盘容量'] = (max(1, band['level']), text)
     if scrub.has_faults(db):
         issues['归档巡检异常'] = (2, '在线归档巡检发现异常，请在系统状态中核对分片')
     if merge.get('error') or merge.get('state') == 'blocked':

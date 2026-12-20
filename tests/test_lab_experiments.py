@@ -38,6 +38,18 @@ class ExperimentsTest(unittest.TestCase):
         json.dumps(result, allow_nan=False)
         return result
 
+    def test_an_unrelated_archive_partition_does_not_invalidate_an_experiment(self):
+        with self.db:
+            self.db.execute('UPDATE warehouse_state SET seed=NULL')
+            for i in range(12):
+                self.bar(i)
+        run = self.query()
+        with self.db:
+            self.db.execute("INSERT INTO warehouse_groups(day,market,kind,horizon) VALUES('2020-01-01','spot','aggTrade',1)")
+        checked, _ = experiments.verify(self.db,payload(run),END+100)
+        self.assertNotEqual(run['warehouseState'],checked['warehouseState'])
+        self.assertEqual(checked['fingerprint'],run['fingerprint'])
+
     def test_point_in_time_uses_previous_payload_and_strict_receipt_cutoff(self):
         for i in range(9):
             self.bar(i)

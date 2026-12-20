@@ -121,7 +121,10 @@ window.HistoryDesk = (() => {
   function kinds() {
     const values = options.kinds?.[get('market').value];
     const current = get('kind').value || 'aggTrade';
-    const list = values?.length ? values : Object.keys(labels);
+    const list = values?.length ? [...values] : Object.keys(labels);
+    // A deep link may target a day whose raw partition has no matching rows.
+    // Do not silently switch its selector when the catalog arrives after load.
+    if (raw() && (page || queryRequest) && !list.includes(current)) list.unshift(current);
     get('kind').replaceChildren(...list.map((key) => new Option(labels[key] ? `${labels[key]} · ${key}` : key, key)));
     if (list.includes(current)) get('kind').value = current;
   }
@@ -516,9 +519,11 @@ window.HistoryDesk = (() => {
     if (target) {
       get('symbol').value = target.symbol;
       get('market').value = target.market;
-      get('source').value = 'candles';
+      get('source').value = target.kind ? 'events' : 'candles';
+      options = {};
       configure();
-      get('frame').value = target.frame;
+      if (target.kind) get('kind').value = target.kind;
+      else get('frame').value = target.frame;
       get('start').value = get('end').value = target.day;
       defaultStart = null;
       target = null;

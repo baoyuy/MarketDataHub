@@ -34,6 +34,7 @@ import replay
 import research
 import releases
 import workstation
+import warehouse
 from storage import (MAX_WATCH, WIDTH, add_watch, archive_status, configured_watchlist,
                      database, frame_start, remove_watch, watchlist)
 from scorecard import accuracy, counts, plan_stats, read_ledger, settled
@@ -50,7 +51,7 @@ STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates
           'history.js', 'monitor.js', 'monitor.css', 'integrity.js', 'workstation.js', 'workstation.css',
           'alerts.js', 'alerts.css', 'replay.js', 'replay.css', 'lab.js', 'lab.css', 'performance.css',
           'quality.js', 'quality.css', 'maintenance.js', 'maintenance.css', 'updates.css',
-          'gap-jobs.js', 'gap-jobs.css', 'diagnostics.js', 'diagnostics.css'}
+          'gap-jobs.js', 'gap-jobs.css', 'diagnostics.js', 'diagnostics.css', 'warehouse.js', 'warehouse.css'}
 LOGIN_FILES = {'/login': 'login.html', '/login.css': 'login.css', '/login.js': 'login.js'}
 HOST = re.compile(r'([a-z0-9.-]{1,253}|\[::1\])(?::[0-9]{1,5})?')
 UPDATE_SOCKET = '/run/mdh-updater/control.sock'
@@ -610,7 +611,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return self.send_json(overview(self.data_dir, include_coverage=coverage_requested))
             if request.path in ('/api/history', '/api/radar', '/api/research', '/api/review',
                                 '/api/workstation', '/api/alerts', '/api/replay', '/api/lab', '/api/quality',
-                                '/api/maintenance', '/api/gap-jobs', '/api/experiments'):
+                                '/api/maintenance', '/api/gap-jobs', '/api/experiments', '/api/warehouse'):
                 return self.analysis_route(request)
             if request.path == '/api/watchlist':
                 db = open_database(self.data_dir)
@@ -643,12 +644,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def analysis_route(self, request):
         params = parse_qs(request.query, max_num_fields=12, keep_blank_values=True, strict_parsing=True) if request.query else {}
-        if any(len(v) != 1 or len(v[0]) > (512 if request.path == '/api/workstation' and k == 'symbols' else 64)
+        long_fields = {'/api/workstation': {'symbols'}, '/api/warehouse': {'cursor', 'snapshot'}}
+        if any(len(v) != 1 or len(v[0]) > (512 if k in long_fields.get(request.path, ()) else 64)
                for k, v in params.items()):
             raise ValueError
         args = {k: v[0] for k, v in params.items()}
         path, now = request.path, now_ms()
-        slots = {'/api/history': self.server.exports, '/api/lab': self.server.simulations}.get(path, self.server.analytics)
+        slots = {'/api/history': self.server.exports, '/api/warehouse': self.server.exports,
+                 '/api/lab': self.server.simulations}.get(path, self.server.analytics)
         if not slots.acquire(blocking=False):
             return self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '查询繁忙，请稍后重试。')
         try:
@@ -662,9 +665,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                                       int(days), int(minimum)))
             db = open_database(self.data_dir)
             try:
-                if path in ('/api/history', '/api/replay', '/api/lab'):
+                if path in ('/api/history', '/api/replay', '/api/lab', '/api/warehouse'):
                     try:
-                        if path == '/api/lab':
+                        if path == '/api/warehouse':
+                            result = warehouse.query(db, args, now, root=self.data_dir)
+                        elif path == '/api/lab':
                             result = lab.query(db, args, now)
                         elif path == '/api/replay':
                             result = replay.query(db, self.data_dir, args, now)

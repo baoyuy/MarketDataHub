@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import date
 
 import official
+import pressure
 import diagnostics
 import quality_calendar
 import quality_evidence
@@ -219,6 +220,10 @@ def run(stop, request, recent=False):
     with closing(storage.database()) as db:
         next_daily = 0
         while not stop.is_set():
+            level = pressure.level(storage.DATA)
+            if level >= (3 if recent else 2):
+                stop.wait(10)
+                continue
             try:
                 # A large daily file must not block recent REST repair.
                 if not recent:
@@ -236,7 +241,7 @@ def run(stop, request, recent=False):
             except Exception:
                 db.rollback()
                 logging.exception('quality worker failed')
-            stop.wait(10)
+            stop.wait(40 if not recent and level else 10)
 
 
 def query(db, now, args):

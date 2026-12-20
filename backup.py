@@ -184,6 +184,10 @@ def _pin_ingress(root, source, stop):
     path = root/'stream-spool.sqlite3'
     for attempt in range(6):
         _stop(stop)
+        # Conservative boundary: everything *durably committed* before this
+        # check is accounted for by the accepted read view. Taking the clock
+        # after the spool read could credit a batch staged in the meantime.
+        cutoff = now_ms()
         pending = []
         if os.path.lexists(path):
             with closing(sqlite3.connect(_file(path).as_uri()+'?mode=ro', uri=True)) as spool:
@@ -191,7 +195,7 @@ def _pin_ingress(root, source, stop):
         source.execute('BEGIN')
         ack = source.execute('SELECT value FROM settings WHERE key=?', (ingress.ACK,)).fetchone()
         if not pending or pending == [ack]:
-            return
+            return cutoff
         source.rollback()
         time.sleep(.1)
     raise ValueError('行情缓冲仍有未确认批次，暂缓快照，请重试')
@@ -209,7 +213,7 @@ def _database_snapshot(root, stage, stop, ledger_stamp, incremental=False):
             raise ValueError('在线备份要求 WAL 模式')
         # Pin a single WAL view. Without a read transaction, repeated commits
         # can keep restarting the online backup. Release it before copying parts.
-        _pin_ingress(root, source, stop)
+        cutoff = _pin_ingress(root, source, stop)
         pages = source.execute('PRAGMA page_count').fetchone()[0]
         size = source.execute('PRAGMA page_size').fetchone()[0]
         # Incremental space accounting compares two immutable catalogs *after*
@@ -227,6 +231,7 @@ def _database_snapshot(root, stage, stop, ledger_stamp, incremental=False):
     # Some SQLite builds keep a stale -shm on this temporary copy even
     # after switching out of WAL. Publish the standalone main file only.
     temporary.rename(stage/DB)
+    return cutoff
 
 
 def _copy_parts(root, stage, stop, previous=None):
@@ -365,16 +370,17 @@ def _create(root, dest, stop, incremental, scheduled_run):
         stamp = _ledger_stamp(root, stage, stop)
         with _freeze_merges(root, stop):
             started = now_ms()
-            _database_snapshot(root, stage, stop, stamp, previous is not None)
+            cutoff = _database_snapshot(root, stage, stop, stamp, previous is not None)
             reused = _copy_parts(root, stage, stop, previous)
         counts = _check_catalog(stage, stop)
         size, parts = reused if previous else (0, 0)
-        meta = dict(format=1, started=started, database=_copy(stage/DB, stop=stop),
+        meta = dict(format=1, started=started, cutoff=cutoff, database=_copy(stage/DB, stop=stop),
                     ledger=_copy(stage/INDEX, stop=stop), counts=counts,
                     mode='incremental' if incremental else 'full',
                     reusedBytes=size, reusedParts=parts, copiedBytes=counts['sizeBytes']-size)
         if scheduled_run:
             meta['scheduledRun'] = scheduled_run
+        _summary(dest.name, meta)
         _check_ledger(stage, stop=stop)
         _stop(stop)
         write_atomic(stage/MANIFEST, encode(meta), create_only=True)
@@ -412,8 +418,16 @@ def _summary(name, meta):
             or meta['started'] >= 253402300800000 or reused+copied != size
             or parts > counts['parts'] or mode == 'full' and (parts or reused)):
         raise ValueError('快照统计无效')
-    return dict(name=name, started=meta['started'], rows=counts['archivedRows'], bytes=size,
-                mode=mode, reusedBytes=reused, copiedBytes=copied, reusedParts=parts)
+    result = dict(name=name, started=meta['started'], rows=counts['archivedRows'], bytes=size,
+                  mode=mode, reusedBytes=reused, copiedBytes=copied, reusedParts=parts)
+    # Pre-incremental manifests lack the mode, and older snapshots have no
+    # recovery boundary. Never infer it from the job name or start time.
+    if 'mode' in meta and 'cutoff' in meta:
+        cutoff = meta['cutoff']
+        if type(cutoff) is not int or not meta['started'] <= cutoff < 253402300800000:
+            raise ValueError('快照数据截止时间无效')
+        result['cutoff'] = cutoff
+    return result
 
 
 def list_snapshots(directory):
@@ -467,15 +481,25 @@ def execute(root, directory, operation, day=None, stop=None):
         return _summary(day, meta)
 
 
-def status(root):
+def status(root, now=None):
     result = dict(state='disabled', updated=None, lastSuccess=None, parts=0, archivedRows=0, pendingRows=0, error=None)
     try:
         saved = _read_json(Path(root)/STATUS)
         result.update({key: saved[key] for key in result})
-        optional = ('mode', 'reusedBytes', 'reusedParts', 'copiedBytes', 'scheduledDay', 'pendingRun')
+        optional = ('mode', 'reusedBytes', 'reusedParts', 'copiedBytes', 'scheduledDay', 'pendingRun', 'cutoff')
         result.update({key: saved[key] for key in optional if key in saved})
-        if result['state'] in ('working', 'verified') and now_ms()-result['updated'] > 2*DAY:
+        now = now_ms() if now is None else now
+        if result['lastSuccess'] is not None and type(result['lastSuccess']) is not int:
+            result['lastSuccess'] = None
+            raise ValueError('备份完成时间无效')
+        if result.get('cutoff') is not None and (type(result['cutoff']) is not int
+                or not 0 < result['cutoff'] <= (result['lastSuccess'] or 0)):
+            result.pop('cutoff')
+            raise ValueError('备份数据截止时间无效')
+        if result['state'] in ('working', 'verified') and now-result['updated'] > 2*DAY:
             result.update(state='error', error='超过 48 小时没有新的备份状态，请检查定时任务')
+        elif result['state'] == 'verified' and result.get('cutoff') and now-result['cutoff'] > 2*DAY:
+            result.update(state='error', error='定时快照数据截止已超过 48 小时，请创建新备份')
     except FileNotFoundError:
         pass
     except (OSError, ValueError, KeyError, TypeError):
@@ -515,7 +539,8 @@ def _daily(root, directory, stop, incremental):
             write_atomic(root/STATUS, encode(state))
             meta = create(root, path, stop, incremental=incremental, _scheduled_run=pending)
         state.pop('pendingRun', None)
-        state.update(state='verified', scheduledDay=day, lastSuccess=now_ms(), error=None, **meta['counts'],
+        state.update(state='verified', scheduledDay=day, lastSuccess=now_ms(), cutoff=meta.get('cutoff'),
+                     error=None, **meta['counts'],
                      **{key: meta[key] for key in ('mode', 'reusedBytes', 'reusedParts', 'copiedBytes')})
     except Exception as error:
         state.update(state='error', error=f'备份失败：{type(error).__name__}，请检查任务日志')

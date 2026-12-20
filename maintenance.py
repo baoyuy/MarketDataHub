@@ -11,6 +11,7 @@ from pathlib import Path
 import archive_metrics
 import backup
 import capacity
+import pressure
 import cold_storage
 import scrub
 import storage
@@ -28,6 +29,7 @@ def initialize(db):
         CREATE TABLE IF NOT EXISTS backup_jobs(
             id INTEGER PRIMARY KEY, operation TEXT, snapshot TEXT, state TEXT, updated INTEGER, message TEXT);
         CREATE UNIQUE INDEX IF NOT EXISTS active_backup ON backup_jobs((1)) WHERE state IN ('pending','running');
+        CREATE INDEX IF NOT EXISTS checked_backup ON backup_jobs(operation,id DESC) WHERE state='done';
     ''')
 
 
@@ -78,15 +80,52 @@ def _backup(db, now):
                 snapshots=info.get('snapshots',[]), jobs=jobs)
 
 
-def backup_summary(db, root):
-    saved = backup.status(root)
+def backup_summary(db, root, now=None):
+    """Separate publication, coverage and successful independent checks.
+
+    Rechecking an old snapshot does not protect any newer data. The daily
+    scheduler can also finish *recognizing* an interrupted job after a newer
+    manual backup, so compare recovery boundaries independently of completion.
+    """
+    now = now_ms() if now is None else now
+    saved = backup.status(root, now)
+
+    def valid_cutoff(cutoff, finished):
+        if type(cutoff) is int and type(finished) is int and 0 < cutoff <= finished <= now:
+            return cutoff
+
+    cutoff = valid_cutoff(saved.get('cutoff'), saved.get('lastSuccess'))
+    name = saved.get('scheduledDay') if cutoff else None
+    saved.update(lastVerified=None, lastDrill=None, verifiedSnapshot=None, drillSnapshot=None)
+    guidance = []
+    if saved['state'] == 'error':
+        guidance.append('定时备份异常，请核对备份盘、剩余空间和任务日志。')
     if _ready(db):
-        stamp, _ = _latest(db, 'manual_backup')
+        stamp, manual = _latest(db, 'manual_backup')
         if stamp and stamp > (saved.get('lastSuccess') or 0):
             saved.update(lastSuccess=stamp, manual=True)
+        alternate = valid_cutoff(manual.get('cutoff'), stamp)
+        if alternate and alternate > (cutoff or 0):
+            cutoff, name = alternate, manual.get('name')
+        for action, time_key, name_key in (('verify','lastVerified','verifiedSnapshot'),
+                                          ('drill','lastDrill','drillSnapshot')):
+            row = db.execute("""SELECT updated,snapshot FROM backup_jobs WHERE state='done' AND operation=?
+                                ORDER BY id DESC LIMIT 1""", (action,)).fetchone()
+            if row:
+                saved[time_key], saved[name_key] = row
+        last = db.execute("""SELECT state,operation FROM backup_jobs WHERE state IN ('done','error')
+                             ORDER BY id DESC LIMIT 1""").fetchone()
+        if last and last[0] == 'error':
+            guidance.append(f'最近一次{LABEL[last[1]]}未完成，请保留原件，核查快照、空间和采集器日志后重试。')
         active = db.execute("SELECT operation FROM backup_jobs WHERE state IN ('pending','running')").fetchone()
         if active:
             saved['activeJob'] = LABEL[active[0]]
+    if not cutoff:
+        guidance.append('暂无可证明的数据截止时间，请创建并核验新快照。')
+    elif now-cutoff > 2*storage.DAY:
+        guidance.append('距快照数据截止已超过 48 小时，建议先补做备份。')
+    saved.update(cutoff=cutoff, recoverySnapshot=name, unprotectedMs=now-cutoff if cutoff else None,
+                 guidance=''.join(guidance))
     return saved
 
 
@@ -162,7 +201,7 @@ def execute_one(db, root, directory, stop):
         db.execute('UPDATE backup_jobs SET state=?,snapshot=?,updated=?,message=? WHERE id=?',
                    (state,name,now,message,job))
         if state == 'done' and action in backup.MODES:
-            put(db, '', 'manual_backup', now, dict(name=name))
+            put(db, '', 'manual_backup', now, dict(name=name, cutoff=result.get('cutoff')))
         log(db, '备份', 'info' if state=='done' else 'error', now, LABEL[action]+'：'+message)
     _commit(db, stop, finish)
     return True
@@ -197,6 +236,7 @@ def _services(db, root, now):
         result.append(dict(name=name, state=state, updated=stamp, detail=detail))
 
     stamp, collector = _latest(db, 'collector')
+    protected = stamp and -5000 <= now-stamp <= 30_000 and collector.get('diskLevel') == 3
     pulse = collector.get('ingest',{})
     failures, pause = len(collector.get('failed',[])), collector.get('restBackoff',0)
     service('采集调度', stamp, 30, f'失败 {failures} 项 · 限流等待 {pause} 秒', 'warn' if failures or pause else 'ok')
@@ -218,7 +258,10 @@ def _services(db, root, now):
     opened = data.get('streams',{}).get('open',0)
     service('连接巡检',stamp,90,f'未恢复连接 {opened} 条','warn' if opened else 'ok')
     unresolved = db.execute("SELECT count(*) FROM trade_gaps WHERE state='unavailable'").fetchone()[0]
-    service('成交修补',_latest(db,'recent_repair')[0],90,f'待复核区段 {unresolved} 个','warn' if unresolved else 'ok')
+    if protected:
+        service('成交修补',_latest(db,'collector')[0],30,'磁盘保护暂停 · 空间恢复后继续','warn')
+    else:
+        service('成交修补',_latest(db,'recent_repair')[0],90,f'待复核区段 {unresolved} 个','warn' if unresolved else 'ok')
     try:
         verifier = json.loads((root/'verification.json').read_bytes())
         stamp, failures = verifier.get('time'), len(verifier.get('failed',[]))
@@ -288,10 +331,15 @@ def status(db, root, now):
                   capacity=capacity.status(db,root,now), cold=cold_storage.status(db), scrub=scrub.status(db),
                   flow=dict(pending=0,inRate=None,outRate=None,drainSeconds=None),
                   backup=dict(configured=False,mode='manual',snapshots=[],jobs=[]), logs=[])
+    beat, collector = _latest(db,'collector') if _ready(db) else (None,{})
+    stats = result['capacity']
+    stats['pressure'] = pressure.summary(stats['totalBytes'], stats['freeBytes'],
+        collector.get('diskLevel') if beat and -5000 <= now-beat <= 30_000 else None)
     if not _ready(db):
         return result
     info = _backup(db,now)
-    info['scheduledBusy'] = backup.status(root)['state']=='working'
+    info['recovery'] = backup_summary(db,root,now)
+    info['scheduledBusy'] = info['recovery']['state']=='working'
     result.update(backup=info,services=_services(db,root,now))
     result['logs'] = [dict(id=i,service=s,level=l,updated=t,message=m) for i,s,l,t,m in
                       db.execute('SELECT * FROM ops_log ORDER BY id DESC LIMIT 200')]

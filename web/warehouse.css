@@ -1,0 +1,78 @@
+#warehouse-panel {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); min-width: 0;
+}
+#warehouse .panel-heading { flex-wrap: wrap; row-gap: 6px; padding-block: 10px }
+#warehouse button:disabled { opacity: .45; cursor: default }
+#warehouse .note, #warehouse details { overflow-wrap: anywhere }
+#warehouse .note.neutral, #warehouse dd.neutral { color: var(--amber) }
+#warehouse-stats {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-inline: var(--pad);
+  background: linear-gradient(100deg, color-mix(in srgb, var(--accent) 6%, var(--panel)), var(--bg));
+  border: 1px solid var(--rule); border-radius: 10px; padding: 14px 0;
+}
+#warehouse-stats div { padding-inline: var(--pad); border-left: 1px solid var(--line) }
+#warehouse-stats div:first-child { border: 0 }
+#warehouse-stats dt { white-space: normal }
+#warehouse-stats dd { margin-top: 3px; font-size: clamp(17px, 1.6vw, 22px); letter-spacing: -.4px }
+#warehouse-raw { color: var(--accent); font-size: 13px; min-height: 32px }
+#warehouse-raw:hover { text-decoration: underline }
+#warehouse-form {
+  display: grid; grid-template-columns: 1.3fr 1fr minmax(240px, 1.5fr) minmax(86px, .6fr);
+  gap: 12px; padding: 4px var(--pad) 0; align-items: end;
+}
+#warehouse-form > label, #warehouse .wh-day { display: grid; gap: 6px; font-size: 12px; color: var(--muted); min-width: 0 }
+#warehouse-form input, #warehouse-form select, #warehouse .wh-day button, #warehouse .wh-pages button {
+  border: 1px solid var(--line); border-radius: 8px; height: 40px; min-width: 0;
+  background: var(--bg); font: inherit; color: var(--text); font-size: 13px; padding-inline: 10px;
+}
+#warehouse-form :is(input, select) { width: 100% }
+#warehouse-form select { cursor: pointer }
+#warehouse-symbol { text-transform: uppercase }
+#warehouse .wh-day > div { display: grid; grid-template-columns: 40px minmax(0, 1fr) 40px; gap: 6px }
+#warehouse .wh-day button { background: var(--elevated); font-size: 20px }
+#warehouse-query { color: var(--bg) }
+#warehouse-results { border-top: 1px solid var(--rule) }
+#warehouse-flow, #warehouse .wh-pages, #warehouse .wh-pages > div {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 18px;
+  color: var(--secondary); font-size: 13px;
+}
+#warehouse-flow { padding: 15px var(--pad); background: color-mix(in srgb, var(--bg) 45%, var(--panel)); overflow-wrap: anywhere }
+#warehouse-flow div { flex: 1 1 260px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 12px }
+#warehouse-flow b { font-weight: 550 }
+#warehouse-flow progress {
+  appearance: none; border: 0; width: 100%; height: 5px; border-radius: 5px;
+  background: var(--down); accent-color: var(--up); overflow: hidden;
+}
+#warehouse-flow progress::-webkit-progress-bar { background: var(--down) }
+#warehouse-flow progress::-webkit-progress-value { background: var(--up) }
+#warehouse-flow progress::-moz-progress-bar { background: var(--up) }
+#warehouse-table { max-height: min(58vh, 540px); scrollbar-width: thin }
+#warehouse-table :is(td, th) { padding: 11px clamp(12px, 1.25vw, var(--pad)); font-size: 12px }
+#warehouse-table th { position: sticky; top: 0; z-index: 2; background: var(--elevated) }
+#warehouse-table :is(td, th):first-child { position: sticky; left: 0; border-right: 1px solid var(--rule) }
+#warehouse-table td:first-child { z-index: 1; background: var(--panel); color: var(--secondary) }
+#warehouse-table th:first-child { z-index: 3 }
+#warehouse-table tr:hover td { background: var(--elevated) }
+#warehouse .wh-pages { border-top: 1px solid var(--rule); padding: 13px var(--pad) }
+#warehouse .wh-pages div { gap: 8px; font-size: 12px }
+#warehouse .wh-pages button { height: 34px; background: var(--elevated); font-weight: 550 }
+#warehouse-form :is(input,select):hover, #warehouse :is(.wh-pages,.wh-day) button:enabled:hover { border-color: var(--accent) }
+#warehouse details { border-top: 1px solid var(--rule); color: var(--muted); font-size: 12px; padding: 12px var(--pad) }
+#warehouse details p { margin-top: 8px; line-height: 1.7 }
+#warehouse summary { color: var(--secondary); cursor: pointer }
+#warehouse summary:hover { color: var(--accent) }
+@media (max-width: 780px) {
+  #warehouse-stats, #warehouse-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 8px }
+  #warehouse-stats div:nth-child(3) { border: 0 }
+  #warehouse-form .wh-day, #warehouse-query { grid-column: 1/-1 }
+  #warehouse-flow div { flex-basis: 100% }
+  #warehouse-flow { column-gap: 12px }
+  #warehouse-table :is(td, th):first-child { left: auto }
+}
+@media (max-width: 480px) {
+  #warehouse .panel-heading { gap: 6px }
+  #warehouse-stats div { padding-inline: 10px }
+  #warehouse-form input, #warehouse-form select, #warehouse .wh-pages button { padding-inline: 6px }
+  #warehouse .wh-pages div, #warehouse-csv { width: 100% }
+  #warehouse .wh-pages button, #warehouse .switch button { font-size: 12px; min-height: 36px }
+}
