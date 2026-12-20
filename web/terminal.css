@@ -1,0 +1,97 @@
+.study-panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap) }
+:root {
+  --bg:#080d14; --panel:#101821; --elevated:#1b2735; --rule:#202d3a; --line:#273543;
+  --accent:#49e2ba; --up:#31d5a3; --down:#fc7083; --muted:#91a2b7; --tint:#143932;
+  --gap:clamp(12px, 1.15vw, 20px); --pad:clamp(14px,1.55vw,24px);
+}
+body { background-image:radial-gradient(ellipse at 12% 0%,color-mix(in srgb,var(--accent) 5%,transparent),transparent 55%); background-repeat:no-repeat; background-size:100% 74vh }
+.container { width:min(100% - clamp(28px,4vw,90px),1740px) }
+.topbar { margin-bottom:var(--gap); background:color-mix(in srgb,var(--panel) 66%,var(--bg)) }
+.bar-content { gap:clamp(20px,3.75vw,80px); height:72px }
+.bar-content > * { flex-shrink:0 }
+nav { gap:clamp(15px,1.95vw,36px); white-space:nowrap }
+nav a { gap:6px; font-size:14px }
+nav a i svg { width:16px; height:16px }
+.panel { border-radius:12px; box-shadow:0 3px 8px #01050d08 }
+.panel.ticker { background:linear-gradient(110deg,color-mix(in srgb,var(--accent) 6%,var(--panel)),var(--panel) 40%); padding-block:20px }
+.price-block #price { letter-spacing:-.04em }
+.watchlist .panel-heading, .orderbook .panel-heading { min-height:54px }
+.plot { height:clamp(460px,53vh,720px) }
+.desk-controls, .studies, .study-status { display:flex; align-items:center; gap:10px }
+.desk-controls, .study-status { justify-content:space-between; flex-wrap:wrap }
+.desk-controls { gap:14px; padding:0 0 14px; border-bottom:1px solid var(--line) }
+.studies { flex-wrap:wrap; gap:5px }
+.studies a { padding:9px clamp(10px,1vw,16px); color:var(--secondary); font-weight:550; border-radius:8px }
+.studies a:hover { background:var(--elevated) }
+.studies a[aria-current] { background:var(--tint); color:var(--accent) }
+#hours { padding:3px; border-radius:8px; border:1px solid var(--line); background:var(--panel) }
+#hours button[aria-pressed=true] { background:var(--elevated); color:var(--text) }
+.study-status, .measure, .desk-metrics small, .axis-x, .axis-y, .study-labels time { font-size:12px; color:var(--muted) }
+.study-status { padding:13px 2px; row-gap:4px }
+.study-warning { margin-bottom:12px; font-size:13px; color:var(--amber); padding-left:12px; border-left:2px solid }
+.desk-metrics { display:grid; gap:var(--gap); grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); margin-bottom:var(--gap) }
+.desk-metrics .panel { padding:18px var(--pad); position:relative; overflow-wrap:anywhere }
+.desk-metrics .panel::before { content:''; position:absolute; left:0; top:0; width:100%; height:2px; background:linear-gradient(90deg,var(--accent),transparent); opacity:.35 }
+.desk-metrics strong { display:block; font-size:clamp(19px,1.75vw,29px); font-weight:610; letter-spacing:-.035em; margin:5px 0 }
+.study-plot { padding-bottom:16px }
+.study-plot .panel-heading, .study-table .panel-heading { gap:4px 12px; flex-wrap:wrap; padding-block:12px }
+.study-plot .placeholder { min-height:220px }
+.study-labels { display:flex; align-items:center; color:var(--secondary); margin:0 var(--pad) 15px; font-size:12px; gap:5px 18px; flex-wrap:wrap; min-height:22px }
+.study-labels span { overflow-wrap:anywhere }
+.study-labels span[style]::before { content:''; display:inline-block; width:8px; height:8px; border-radius:2px; background:var(--ink); margin-right:6px }
+.study-labels time { margin-left:auto }
+.study-grid { position:relative; margin:0 100px 0 var(--pad); height:220px; cursor:crosshair; touch-action:pan-y;
+  background:linear-gradient(var(--rule) 1px,transparent 1px) 0 5px / 100% calc(25% - 2.5px),linear-gradient(90deg,var(--rule) 1px,transparent 1px) 0 0/20% 100% }
+.study-grid svg { display:block; height:100%; width:100%; overflow:visible }
+.study-marker { position:absolute; top:0; bottom:0; width:1px; border-left:1px dashed var(--secondary); pointer-events:none }
+.axis-y { position:absolute; left:calc(100% + 8px); transform:translateY(-50%); white-space:nowrap; font-size:11px; max-width:88px; overflow:hidden; text-overflow:ellipsis }
+.axis-x { margin:9px 98px 0 var(--pad); display:flex; justify-content:space-between; font-size:11px }
+.study-table .table-wrap { max-height:360px; scrollbar-width:thin }
+.study-table th { position:sticky; top:0; background:var(--panel) }
+.study-table :is(td,th) { padding:12px 14px }
+#review { margin-top:var(--gap) }
+#review .desk-controls { border:0 }
+#review select { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:7px 22px }
+#review > .panel { margin-bottom:var(--gap) }
+#review .study-panels { margin-bottom:var(--gap) }
+#review .study-panels > div { min-width:0 }
+#review .study-panels .panel { height:100% }
+#review > .study-table td:last-child { white-space:normal; text-align:left; min-width:220px; max-width:420px; color:var(--secondary) }
+.heat-plot, #research[data-view=liquidations] .study-panels > * { grid-column:1/-1 }
+@media(max-width:1220px) {
+  .bar-content { gap:22px }
+  .actions time { display:none }
+  nav { gap:18px }
+  nav a i { display:none }
+}
+@media(max-width:980px) {
+  .study-panels { grid-template-columns:minmax(0,1fr) }
+  .bar-content { height:auto; padding-top:12px; flex-wrap:wrap; gap:0 }
+  nav { width:100%; order:1; height:48px; justify-content:space-between; gap:0 }
+  nav a i { display:flex }
+}
+@media(max-width:660px) {
+  .desk-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); grid-auto-flow:row; gap:8px }
+  .desk-metrics .panel { padding:12px }
+  .desk-metrics .panel:nth-child(3):last-child { grid-column:1/-1 }
+  .desk-metrics strong { font-size:17px }
+  .study-grid { height:174px; margin-right:82px }
+  .axis-y { max-width:73px; font-size:10px }
+  .axis-x { margin-right:82px; font-size:10px }
+  :root { --pad:13px }
+  .container { width:calc(100% - 20px) }
+  nav a i { display:none }
+  nav a { font-size:12px }
+  nav a.issue::before { right:-4px; width:4px; height:4px }
+  .panel.ticker { padding-block:14px }
+  .plot { height:440px }
+  .desk-controls { gap:8px; padding-bottom:8px }
+  .studies { display:grid; width:100%; grid-template-columns:repeat(3,1fr); gap:3px }
+  .studies a { text-align:center; font-size:13px; padding:9px 4px }
+  #hours { width:100% }
+  #hours button { flex:1 }
+}
+@media(max-width:360px) {
+  .container { width:calc(100% - 12px) }
+  nav a { font-size:11px }
+}

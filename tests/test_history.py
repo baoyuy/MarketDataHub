@@ -1,0 +1,174 @@
+import csv
+import importlib.util
+import io
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import archive
+import compaction
+import history
+import storage
+
+
+DAY = storage.DAY
+START = 1782864000000  # 2026-07-01 UTC
+TODAY = storage.event_day(START)
+NOW = START+DAY
+HAS_ARROW = importlib.util.find_spec('pyarrow') is not None
+
+
+class HistoryTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        path = self.root/'market.sqlite3'
+        self.db = storage.database(path, initialize=True)
+        self.addCleanup(self.db.close)
+        self.reader = sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)
+        self.reader.execute('PRAGMA query_only=ON')
+        self.addCleanup(self.reader.close)
+
+    def page(self, **params):
+        self.reader.execute('BEGIN')
+        try:
+            return history.query(self.reader, self.root, {'start': TODAY, 'symbol': 'ADAUSDT', **params}, NOW)
+        finally:
+            self.reader.rollback()
+
+    def bars(self):
+        for frame, value in [('1m', '0.210000'), ('spot_1m', '0.2200')]:
+            rows = [[t, value, '1.30', '0.10', '0.40', '100', t+59999, '96.50', 60, '43', '32', '0']
+                    for t in (START-60000, START, START+120000, NOW-60000, NOW)]
+            self.db.executemany('INSERT INTO candles VALUES(?,?,?,?)',
+                                [('ADAUSDT', frame, row[0], storage.encode(row)) for row in rows])
+        self.db.commit()
+
+    def test_unwatched_history_utc_boundaries_gaps_and_spot(self):
+        self.bars()
+        result = self.page(frame='1m', end=storage.event_day(NOW))
+        self.assertEqual([row['openMs'] for row in result['rows']], [START, START+120000, NOW-60000])
+        self.assertEqual(result['gaps'], 1437)
+        self.assertEqual(result['rows'][0]['open'], '0.210000')
+        self.assertEqual(result['rows'][0]['takerBuyQuoteVolume'], '32')
+        self.assertIsNone(result['next'])
+        self.assertEqual(self.page(market='spot', frame='1m')['rows'][0]['open'], '0.2200')
+        self.assertEqual(self.page(frame='1m', symbol='ETHUSDT')['rows'], [])
+        self.assertEqual(self.page(frame='1m', start=storage.event_day(NOW))['rows'], [])
+
+    def test_paging_and_csv_are_scoped_to_same_page(self):
+        self.bars()
+        with patch.object(history, 'BAR_LIMIT', 2):
+            first = self.page(frame='1m')
+            args = dict(frame='1m', cursor=str(first['next']), until=str(first['until']))
+            second = self.page(**args)
+            self.assertIsNone(second['next'])
+            self.assertEqual([row['openMs'] for row in second['rows']], [NOW-60000])
+            filename, mime, data = self.page(**args, format='csv')
+        self.assertTrue(filename.endswith('.csv'))
+        self.assertIn('text/csv', mime)
+        rows = list(csv.DictReader(io.StringIO(data.decode('utf-8-sig'))))
+        self.assertEqual(rows, [{k: str(v) for k, v in row.items()} for row in second['rows']])
+
+    def test_validation_and_no_database(self):
+        for params in [dict(frame='2d'), dict(frame='1h', market='spot'), dict(symbol='../../foo'),
+                       dict(market='us'), dict(start='2026-02-29'), dict(start='20260201'),
+                       dict(start='2021-01-01', end=TODAY), dict(end='2020-01-01'),
+                       dict(cursor='-1'), dict(until='9999999999999999999'), dict(source='archive_parts'),
+                       dict(source='events', kind='../file'), dict(source='events', end=storage.event_day(NOW)),
+                       dict(format='jsonl'), dict(file='a'), dict(format='csv')]:
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                self.page(**params)
+        self.assertRaisesRegex(ValueError, '未挂载', history.query, None, self.root, {}, NOW)
+        self.assertEqual(history.query(None, self.root, {'source': 'options'}, NOW)['symbols'], [])
+
+    def test_export_uses_the_displayed_batch_or_requests_a_refresh(self):
+        self.bars()
+        page = self.page(frame='1m')
+        args = dict(frame='1m', format='csv', snapshot=page['snapshot'], until=str(page['rows'][-1]['openMs']+1))
+        self.assertIn(b'0.210000', self.page(**args)[2])
+        with self.db:
+            self.db.execute("UPDATE candles SET payload=replace(payload,'0.210000','0.220000') WHERE opened=?", (START,))
+        with self.assertRaisesRegex(ValueError, '重新查询'):
+            self.page(**args)
+        self.assertEqual(self.page(frame='1m', cursor=str(2**63-1))['rows'], [])
+
+    @unittest.skipUnless(HAS_ARROW, 'pyarrow is installed in the container and CI')
+    def test_parquet_returns_typed_closed_rows(self):
+        import pyarrow.parquet as pq
+        self.bars()
+        filename, mime, data = self.page(frame='1m', format='parquet')
+        self.assertTrue(filename.endswith('.parquet'))
+        self.assertEqual(mime, 'application/vnd.apache.parquet')
+        self.assertEqual(pq.ParquetFile(io.BytesIO(data)).read().to_pylist(), self.page(frame='1m')['rows'])
+
+    def archive(self, symbol='ADAUSDT', market='futures'):
+        with self.db:
+            for index in range(3):
+                storage.queue_event(self.db, 'websocket', market, symbol, 'aggTrade', START+index, NOW,
+                                    {'id': index, 'payload': '原始值'}, '=1+2' if not index else None)
+        archive.archive_once(self.db, self.root)
+
+    @unittest.skipUnless(HAS_ARROW, 'pyarrow is installed in the container and CI')
+    def test_exchange_wide_symbols_can_be_queried_without_subscribing(self):
+        self.archive('中文USDT')
+        self.assertIn('中文USDT', self.page(source='options')['symbols'])
+        args = dict(source='events', symbol='中文USDT', kind='aggTrade')
+        self.assertEqual(len(self.page(**args)['rows']), 3)
+        self.assertTrue(self.page(**args, format='csv')[0].startswith('中文USDT-'))
+
+    @unittest.skipUnless(HAS_ARROW, 'pyarrow is installed in the container and CI')
+    def test_raw_cursor_survives_compaction_and_late_arrivals(self):
+        self.archive()
+        self.archive('ETHUSDT')
+        self.archive()
+        self.archive(market='spot')
+        args = dict(source='events', kind='aggTrade')
+        with patch.object(history, 'EVENT_LIMIT', 2):
+            first = self.page(**args)
+        self.assertEqual([row['id'] for row in first['rows']], [1, 2])
+        self.assertEqual(first['until'], 9)
+        self.archive()
+        parts = [p for p in compaction._catalog(self.db, '') if p.market == 'futures']
+        with patch.object(compaction, 'RESERVE', 0):  # the test tmpfs may be smaller than the production reserve
+            compaction._merge(self.db, self.root, parts, False)
+        csv_bytes = self.page(**args, until='2', snapshot=first['snapshot'], format='csv')[2]
+        self.assertEqual(len(list(csv.DictReader(io.StringIO(csv_bytes.decode('utf-8-sig'))))), 2)
+        second = self.page(**args, cursor=str(first['next']), until=str(first['until']))
+        self.assertEqual([row['id'] for row in second['rows']], [3, 7, 8, 9])
+        self.assertIsNone(second['next'])
+        self.assertEqual(len(self.page(**args, market='spot')['rows']), 3)
+        self.assertEqual(self.page(source='options')['kinds']['futures'], ['aggTrade'])
+        self.assertIn('ADAUSDT', self.page(source='options')['symbols'])
+        original = self.page(**args)['rows']
+        parquet = self.page(**args, format='parquet')[2]
+        self.assertEqual(archive.read_table(parquet).to_pylist(), original)
+        data = self.page(**args, format='csv')[2].decode('utf-8-sig')
+        row = next(csv.DictReader(io.StringIO(data)))
+        self.assertEqual(row['event_key'], "'=1+2")
+        self.assertEqual(json.loads(row['payload'])['payload'], '原始值')
+
+    @unittest.skipUnless(HAS_ARROW, 'pyarrow is installed in the container and CI')
+    def test_raw_sparse_pages_and_bad_files(self):
+        self.archive('ETHUSDT')
+        self.archive()
+        args = dict(source='events', kind='aggTrade')
+        with patch.object(history, 'PART_LIMIT', 1):
+            first = self.page(**args)
+            second = self.page(**args, cursor=str(first['next']))
+        self.assertFalse(first['rows'])
+        self.assertEqual(first['next'], 3)
+        self.assertEqual(len(second['rows']), 3)
+        part = next(compaction._catalog(self.db, ''))
+        path = part.file(self.root)
+        backup = path.rename(self.root/'backup.parquet')
+        with self.assertRaisesRegex(ValueError, '校验失败'):
+            self.page(**args)
+        path.symlink_to(backup)
+        with self.assertRaisesRegex(ValueError, '校验失败'):
+            self.page(**args)
+        self.assertEqual(self.page(**args, market='spot')['rows'], [])

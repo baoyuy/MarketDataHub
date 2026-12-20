@@ -72,6 +72,148 @@ async function dashboard(context, options) {
   return { page, url, directory };
 }
 
+async function seedResearch(directory) {
+  // Exercise the actual SQLite tables, event ingestion and immutable prediction format.
+  await execFileAsync('python3', ['-B', '-c', `
+import sys
+from pathlib import Path
+sys.path.insert(0, 'tests')
+import collector, storage, analyze, forecast
+from evaluation import classify
+from test_futures_analysis import sample, SYMBOL, NOW, STEP
+
+root = Path(sys.argv[1])
+db = storage.database(root/'market.sqlite3', initialize=True)
+now = storage.now_ms()
+end = now//STEP*STEP
+with db:
+    storage.add_watch(db, SYMBOL, now)
+    storage.put(db, '', 'collector', now, dict(failed=[]))
+    storage.put(db, SYMBOL, 'ticker', now, dict(lastPrice='105', priceChangePercent='2.1'))
+    storage.put(db, SYMBOL, 'mark', now, dict(markPrice='104', indexPrice='100',
+                lastFundingRate='0.0002', nextFundingTime=now+3600000))
+    storage.put(db, SYMBOL, 'openInterest', now, dict(openInterest='1234.5'))
+    storage.sample(db, SYMBOL, 'fundingRate', end, dict(fundingRate='-0.0001'))
+    for i in range(24):
+        t = end-i*STEP
+        storage.sample(db, SYMBOL, 'openInterestHist', t,
+                       dict(sumOpenInterest=1200-i, sumOpenInterestValue=(1200-i)*100))
+        for key, ratio in zip(storage.public.RATIOS, [1.2, 1.5, .9]):
+            storage.sample(db, SYMBOL, key, t, dict(longShortRatio=ratio))
+        for frame, close in [('5m', 105), ('spot_5m', 100)]:
+            bar = [t-STEP, 100, 110, 90, close, 10, t-1, 1000, 20, 7, 700, 0]
+            storage.save_bars(db, SYMBOL, frame, [bar], now)
+    for t in (now-90000, now-45000, now-100):
+        book = dict(E=t, s=SYMBOL, u=t, b=[[100-i, 2] for i in range(20)], a=[[101+i, 1] for i in range(20)])
+        collector.stream_event(db, dict(symbol=SYMBOL, kind='depth20', data=book), t)
+    for side, t in [('SELL', now-STEP), ('BUY', now-1000)]:
+        row = dict(E=t, o=dict(S=side, s=SYMBOL, ap='101', z='2', q='10', T=t))
+        collector.stream_event(db, dict(symbol=SYMBOL, kind='forceOrder', data=row), t)
+db.close()
+folder = root/'klines'/SYMBOL
+report = analyze.summarize(sample(), SYMBOL, NOW)
+for i in (1, 2):
+    t = end-i*storage.DAY
+    record = forecast.forecast(report, t)
+    storage.atomic_json(folder/'predictions'/f'{t:015d}.json', record)
+    for unit in ('1h', '4h'):
+        item = record['horizons'][unit]
+        correct = i == 1 or unit == '4h'
+        candidates = (item['upper']+1, item['lower']-1, record['price'])
+        result = next(r for p in candidates if (r := classify(item, p))['correct'] == correct)
+        storage.atomic_json(folder/'reports'/f'{t:015d}.{unit}.json',
+                            dict(symbol=SYMBOL, snapshotMs=t, unit=unit, result=result))
+`, directory]);
+}
+
+test('research API: administrator-only, strict queries and real market/ledger data', { timeout: 15000 }, async (context) => {
+  const { api, url, directory } = await service(context);
+  const guest = await request.newContext({ baseURL: url });
+  context.after(() => guest.dispose());
+  const path = '/api/research?symbol=CLOUSDT&view=';
+  const review = '/api/review?symbol=CLOUSDT&unit=';
+  for (const route of [path+'flow', review+'1h']) assert.equal((await guest.get(route)).status(), 401);
+  for (const route of [path+'unknown', path+'depth&hours=48', path+'flow&view=ratios', path+'basis&extra=1',
+    '/api/research?view=depth', '/api/research?symbol=BTC&view=depth', review+'1d', review+'1h&unit=15m']) {
+    assert.equal((await api.get(route)).status(), 400, route);
+  }
+  assert.deepEqual((await (await api.get(path+'flow')).json()).points, []);
+  await seedResearch(directory);
+  const read = async (route) => {
+    const response = await api.get(route);
+    assert.equal(response.status(), 200, route);
+    return response.json();
+  };
+  const oi = await read(path+'derivatives&hours=24');
+  assert.equal(oi.points.length, 24);
+  assert.equal(oi.points.at(-1).change, 1);
+  assert.equal(oi.funding[0].ratePct, -.01);
+  assert.equal((await read(path+'ratios')).points.at(-1).account, 1.5);
+  const flow = await read(path+'flow&hours=1');
+  assert.ok(flow.points.length > 0 && flow.points.length <= 12);
+  assert.equal(flow.points.at(-1).cvd, flow.points.length*400);
+  assert.equal((await read(path+'basis')).points.at(-1).basisPct, 5);
+  const depth = await read(path+'depth');
+  assert.equal(depth.heat.length, 3);
+  assert.equal(depth.bids.length, 20);
+  const events = await read(path+'liquidations');
+  assert.deepEqual(events.events.map((e) => [e.side, e.value]), [['short', 202], ['long', 202]]);
+  assert.equal((await read(review+'1h')).errors.length, 1);
+  assert.equal((await read(review+'4h')).points.at(-1).accuracy, 100);
+});
+
+test('research desk: six live views, time windows, narrow layout and forecast review', { timeout: 30000 }, async (context) => {
+  const { page, url, directory } = await dashboard(context);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await seedResearch(directory);
+  await page.goto(`${url}/#derivatives`);
+  const desk = page.locator('#research-body');
+  const firstTime = desk.locator('.axis-x').first().locator('span').first();
+  await desk.locator('.study-plot svg').first().waitFor();
+  const start = await firstTime.textContent();
+  await page.locator('#hours [data-hours="1"]').click();
+  await desk.getByText(/近 1 小时/).waitFor();
+  assert.notEqual(await firstTime.textContent(), start);
+  const cursor = desk.locator('.study-labels time').first();
+  const latest = await cursor.textContent();
+  await desk.locator('.study-grid').first().press('ArrowLeft');
+  assert.notEqual(await cursor.textContent(), latest);
+  await page.setViewportSize({ width: 320, height: 800 });
+  const fits = async (view) => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${view} overflow`);
+  for (const [view, value] of [['derivatives', '1,234.50'], ['ratios', '1.2000'], ['flow', '700.00'],
+    ['liquidations', '404.00'], ['depth', '1,910.00'], ['basis', '105.00']]) {
+    const tab = page.locator(`.studies a[href="#${view}"]`);
+    if (view !== 'derivatives') await tab.click();
+    await page.locator(`.studies a[href="#${view}"][aria-current="page"]`).waitFor();
+    await desk.locator('.study-plot svg').first().waitFor();
+    assert.equal(await desk.locator('.desk-metrics strong').first().textContent(), value, view);
+    if (view === 'depth') {
+      await desk.locator('#heat-chart').waitFor();
+      assert.ok(await desk.locator('#heat-chart rect').count() > 1);
+      assert.equal(await desk.locator('tbody tr').count(), 20);
+    }
+    if (view === 'liquidations') assert.equal(await desk.locator('tbody tr').count(), 2);
+    await fits(view);
+  }
+  await page.locator('nav a[href="#forecasts"]').click();
+  await page.locator('#review .study-table tbody tr').first().waitFor();
+  assert.equal(await page.locator('#review-unit').inputValue(), '1h');
+  assert.equal(await page.locator('#review .study-table').last().locator('tbody tr').count(), 1);
+  await page.locator('#review [data-period="weekly"]').click();
+  await page.locator('#review').getByText('核验周报').waitFor();
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/api/review?') && new URL(r.url()).searchParams.get('unit') === '4h'),
+    page.locator('#review-unit').selectOption('4h')
+  ]);
+  assert.equal((await response.json()).points.at(-1).accuracy, 100);
+  await page.locator('#refresh:not(:disabled)').waitFor();
+  assert.equal(await page.locator('#review-unit').inputValue(), '4h');
+  assert.equal(await page.locator('#review .study-table').last().locator('tbody tr').count(), 0);
+  await fits('review');
+  assert.deepEqual(errors, []);
+});
+
 test('dashboard: empty start, historical quotes, chart controls, navigation and small screens', { timeout: 30000 }, async (context) => {
   const { page, url, directory } = await dashboard(context);
   const errors = [];
@@ -187,6 +329,115 @@ test('live candles: tick size, wick-only revisions, rollover, expiry and stream 
   await page.waitForFunction(() => window.streams.every((s) => s.closed));
   assert.deepEqual(errors, []);
 });
+
+test('studies: overlays, interactive oscillator pane and mobile chart controls', { timeout: 25000 }, async (context) => {
+  const { page, url, directory } = await dashboard(context);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await seed(directory, 'BTCUSDT', 10000);
+  await page.goto(url);
+  await page.locator('#chart canvas').first().waitFor();
+  const toggle = (name) => page.locator(`[data-study="${name}"]`).click();
+  const readings = page.locator('#study-values');
+  assert.match(await readings.textContent(), /MA5 217MA10 214\.5/);
+  await toggle('ema');
+  await toggle('boll');
+  assert.match(await page.locator('#overlay-values').textContent(), /EMA9 10,.*EMA21 10,.*上轨 .*BOLL20 .*下轨 /);
+  await toggle('macd');
+  assert.match(await readings.textContent(), /MACD [-\d].*DIF [-\d].*DEA [-\d]/);
+  const latest = await page.locator('#ohlc time').textContent();
+  const chart = await page.locator('#chart').boundingBox();
+  await page.mouse.move(chart.x + chart.width / 2, chart.y + chart.height * .82);
+  await page.waitForFunction((stamp) => document.querySelector('#ohlc time').textContent !== stamp, latest);
+  await toggle('rsi');
+  assert.match(await readings.textContent(), /RSI14 \d/);
+  await toggle('atr');
+  assert.match(await readings.textContent(), /ATR14 4/);
+  await page.locator('#theme').click();
+  assert.equal(await page.locator('[data-study="atr"]').getAttribute('aria-pressed'), 'true');
+  await page.setViewportSize({ width: 320, height: 690 });
+  await page.locator('#expand').click();
+  await toggle('volume');
+  await page.locator('#volume').waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  for (const selector of ['.study-bar', '#overlay-values', '.study-readings']) {
+    assert.ok(await page.locator(selector).evaluate((el) => el.scrollWidth <= el.clientWidth + 1), `${selector} overflow`);
+  }
+  assert.ok((await page.locator('#chart').boundingBox()).height > 120);
+  assert.deepEqual(errors, []);
+});
+
+test('radar and quality: signed rankings, aligned movers, follow, filtering and coverage on small screens',
+  { timeout: 25000 }, async (context) => {
+    const { page, url, directory } = await dashboard(context);
+    const errors = [], watchlist = [{symbol: 'BTCUSDT'}];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await seed(directory, 'BTCUSDT', 10000);
+    const now = Date.now();
+    const quality = [
+      {symbol: 'BTCUSDT', feeds: [
+        {name: '盘口', state: 'ok', age: 1, time: now - 1000},
+        {name: '1m 收盘', state: 'gap', age: 2, have: 59, expected: 60, time: now - 2000},
+        {name: '强平快照', state: 'event', age: null, time: null}
+      ]},
+      {symbol: 'ETHUSDT', feeds: [{name: '现货成交', state: 'event', age: 51, time: now - 51000}]}
+    ];
+    await page.route('**/api/overview*', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), watchlist: {symbols: watchlist}, quality } });
+    });
+    await page.route('**/api/watchlist', (route) => {
+      watchlist.push(route.request().postDataJSON());
+      return route.fulfill({ status: 201, json: {symbols: watchlist} });
+    });
+    const rows = [
+      {symbol: 'BTCUSDT', last: 10000, change: 1, volume: 300, m5: 1, h1: null},
+      {symbol: 'ETHUSDT', last: 1000, change: -4, volume: 200, m5: -3, h1: 4},
+      {symbol: 'SOLUSDT', last: 100, change: 0, volume: 100, m5: null, h1: null}
+    ].map((item) => ({ ...item, updated: now, trend: [1, 2, null, 3, 4] }));
+    await page.route('**/api/radar', (route) => route.fulfill({json: {
+      rows, now, updated: now, delayed: false, announcements: [{t: now, title: '<i>公告</i>'}]
+    }}));
+    await page.goto(`${url}/#radar`);
+    await page.locator('#radar-rows tr').first().waitFor();
+    assert.equal(await page.locator('#radar-pct').textContent(), '33.3%');
+    assert.match(await page.locator('#radar-news').textContent(), /<i>公告<\/i>/);
+    assert.equal(await page.locator('#radar-news i').count(), 0);
+    const symbols = () => page.locator('#radar-rows td:first-child').evaluateAll((cells) => cells.map((td) => td.firstChild.title));
+    assert.deepEqual(await symbols(), ['BTCUSDT', 'ETHUSDT', 'SOLUSDT']);
+    await page.locator('[data-rank="gainers"]').click();
+    assert.deepEqual(await symbols(), ['BTCUSDT']);
+    await page.locator('[data-rank="losers"]').click();
+    assert.deepEqual(await symbols(), ['ETHUSDT']);
+    await page.locator('[data-rank="h1"]').click();
+    assert.deepEqual(await symbols(), ['ETHUSDT']);
+    await page.locator('[data-rank="m5"]').click();
+    assert.deepEqual(await symbols(), ['ETHUSDT', 'BTCUSDT']);
+    await page.locator('#radar-search').fill('eth');
+    await page.locator('[data-follow="ETHUSDT"]').click();
+    await page.locator('#radar-message').getByText(/已永久关注 ETHUSDT/).waitFor();
+    assert.deepEqual(watchlist[1], {symbol: 'ETHUSDT'});
+    await page.locator('#refresh').click();
+    await page.locator('#refresh:enabled').waitFor();
+    assert.deepEqual(await symbols(), ['ETHUSDT']);
+    await page.setViewportSize({ width: 320, height: 700 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.locator('#radar-search').fill('');
+    assert.ok(await page.locator('#radar .table-wrap').evaluate((el) => el.scrollWidth <= el.clientWidth));
+    await page.locator('[data-open-market="BTCUSDT"]').click();
+    await page.locator('#chart canvas').first().waitFor();
+    await page.locator('nav a[href="#system"]').click();
+    await page.locator('[data-quality="problem"]').click();
+    assert.equal(await page.locator('#quality-rows tr').count(), 1);
+    assert.match(await page.locator('#quality-rows').textContent(), /1m 收盘有缺口.*59 \/ 60/);
+    assert.ok(await page.locator('#quality .table-wrap').evaluate((el) => el.scrollWidth <= el.clientWidth));
+    await page.locator('[data-quality="event"]').click();
+    assert.match(await page.locator('#quality-rows').textContent(), /强平快照按事件/);
+    await page.locator('#quality-symbol').selectOption('ETHUSDT');
+    assert.match(await page.locator('#quality-rows').textContent(), /现货成交按事件/);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.deepEqual(errors, []);
+  });
 
 test('archive: disk warnings, merge counters, scoped profiles and usage views', { timeout: 20000 }, async (context) => {
   const { page, url } = await dashboard(context);
@@ -545,4 +796,83 @@ db.close()
   assert.equal(response.status(), 200);
   payload = await response.json();
   assert.ok(!payload.symbols.some((item) => item.symbol === 'ADAUSDT'));
+});
+
+test('history: authenticated replay, cursor controls and daily exports for a removed pair', { timeout: 30000 }, async (context) => {
+  const { page, url, directory } = await dashboard(context);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const anon = await request.newContext({ baseURL: url });
+  context.after(() => anon.dispose());
+  assert.equal((await anon.get('/api/history?symbol=ADAUSDT&format=csv')).status(), 401);
+  const fixture = `
+import importlib.util, sys
+from pathlib import Path
+import archive, storage
+root = Path(sys.argv[1])
+db = storage.database(root/'market.sqlite3', initialize=True)
+start = 1735689600000
+for frame, opening in [('1m', '100.2'), ('spot_1m', '100.3')]:
+    bars = [[t, opening, '103', '98', '100.5', '7.2', t+59999, '720', 16, '4', '400', '0']
+            for t in range(start, start+90*60000, 60000)]
+    storage.save_bars(db, 'ADAUSDT', frame, bars, start+storage.DAY)
+storage.queue_event(db, 'websocket', 'futures', 'ADAUSDT', 'aggTrade', start+1, start+2, {'price':'100.275'})
+db.commit()
+if importlib.util.find_spec('pyarrow'):
+    archive.archive_once(db, root)
+    print('parquet')
+db.close()
+`;
+  const { stdout } = await execFileAsync('python3', ['-B', '-c', fixture, directory]);
+  const path = `${url}/api/history?start=2025-01-01&symbol=ADAUSDT&frame=1m`;
+  const csv = await page.request.get(`${path}&format=csv`);
+  assert.equal(csv.status(), 200);
+  assert.match(csv.headers()['content-disposition'], /attachment;.*ADAUSDT.*\.csv/);
+  assert.match(await csv.text(), /1735689600000,100\.2,103,98,100\.5/);
+  if (stdout.includes('parquet')) {
+    const binary = await page.request.get(`${path}&format=parquet`);
+    assert.equal((await binary.body()).subarray(0, 4).toString(), 'PAR1');
+  }
+  await page.goto(`${url}/#history`);
+  await page.locator('#history-message').waitFor();
+  await page.locator('#history-symbol').fill('ADAUSDT');
+  await page.locator('#history-frame').selectOption('1m');
+  await page.locator('#history-start').fill('2025-01-01');
+  await page.locator('#history-end').fill('2025-01-01');
+  await page.locator('#history-query').click();
+  await page.locator('#history-chart canvas').first().waitFor();
+  assert.equal(await page.locator('#history-position').textContent(), '90 / 90');
+  await page.locator('#history-forward').click();
+  assert.match(await page.locator('#history-count').textContent(), /41–80/);
+  await page.locator('#history-slider').fill('12');
+  assert.equal(await page.locator('#history-body tr').count(), 12);
+  await page.locator('#history-speed').selectOption('2');
+  await page.locator('#history-play').click();
+  await page.waitForFunction(() => Number(document.getElementById('history-slider').value) > 12);
+  await page.locator('#history-play').click();
+  assert.equal(await page.locator('#history-play').textContent(), '播放');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#history-csv').click()]);
+  assert.match(download.suggestedFilename(), /^ADAUSDT-futures-1m-.*\.csv$/);
+  for (const width of [1024, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 820 });
+    const bounds = await page.evaluate(() => Object.fromEntries(['html', 'header', 'main', '#history'].map((selector) => {
+      const el = document.querySelector(selector);
+      return [selector, el.scrollWidth <= el.clientWidth];
+    })));
+    assert.deepEqual(bounds, { html: true, header: true, main: true, '#history': true }, `${width}px replay overflow`);
+    assert.ok(await page.locator('#history-form').evaluate((node) => node.scrollWidth <= node.clientWidth));
+  }
+  await page.locator('#history-market').selectOption('spot');
+  await page.locator('#history-query').click();
+  await page.locator('#history-body tr').first().getByText('100.3', { exact: true }).waitFor();
+  if (stdout.includes('parquet')) {
+    await page.locator('#history-market').selectOption('futures');
+    await page.locator('#history-source').selectOption('events');
+    await page.locator('#history-kind').selectOption('aggTrade');
+    await page.locator('#history-query').click();
+    await page.locator('#history-body summary').click();
+    await page.locator('#history-body pre').getByText(/100\.275/).waitFor();
+    assert.ok(await page.locator('#history-chart').isHidden());
+  }
+  assert.deepEqual(errors, []);
 });

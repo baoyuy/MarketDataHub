@@ -1,0 +1,178 @@
+.mon-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr);
+  gap: var(--gap);
+  margin-bottom: var(--gap);
+}
+.mon-overview { container-type: inline-size }
+.mon-overview .panel-heading, #quality .panel-heading { flex-wrap: wrap; gap: 6px; padding-block: 10px }
+.mon-breadth {
+  display: grid;
+  grid-template-columns: minmax(170px, 2fr) minmax(290px, 3fr);
+  align-items: center;
+  gap: 30px;
+  padding: 4px var(--pad) var(--pad);
+}
+#radar-pct {
+  display: block;
+  margin: 3px 0 12px;
+  font-size: 36px;
+  font-weight: 640;
+  letter-spacing: -1.2px;
+  line-height: 1.2;
+}
+#radar-split .track { gap: 2px }
+#radar-tally { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; margin: 8px 0 15px; color: var(--secondary); font-size: 12px }
+#radar-turnover { color: var(--text); margin-inline: 4px; font-weight: 600 }
+#radar-distribution { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center }
+#radar-distribution > div { display: grid; grid-template-rows: auto 82px auto; gap: 6px; align-items: end; font-size: 12px }
+#radar-distribution > div > div { height: 100%; display: flex; align-items: flex-end; border-bottom: 1px solid var(--line) }
+#radar-distribution > div > span { color: var(--muted); font-size: 10px; white-space: nowrap }
+#radar-distribution div div span { margin-inline: auto; width: 68%; background: currentColor; border-radius: 3px 3px 0 0 }
+#radar-news { overflow-y: auto; padding-inline: var(--pad); max-height: 162px; scrollbar-width: thin }
+#radar-news > div { display: flex; gap: 12px; align-items: baseline; padding: 10px 0; border-top: 1px solid var(--rule); font-size: 13px; color: var(--secondary) }
+#radar-news span { overflow-wrap: anywhere }
+#radar-news time { white-space: nowrap; font-size: 11px; color: var(--muted) }
+.mon-toolbar, .mon-tabs, .mon-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+.mon-toolbar, .mon-pagination { justify-content: space-between; padding: 14px var(--pad) }
+.mon-toolbar .field { margin: 0; width: min(100%, 210px) }
+.mon-toolbar .field input { height: 35px; font-size: 14px }
+.mon-tabs { gap: 4px }
+.mon-tabs button, .mon-pagination button, #radar-rows button {
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 540;
+  color: var(--secondary);
+}
+.mon-tabs button:hover, .mon-pagination button, #radar-rows button { background: var(--elevated) }
+.mon-tabs button[aria-pressed=true], #radar-rows button:hover { background: var(--tint); color: var(--accent) }
+#radar-message { border-top: 1px solid var(--rule) }
+#radar-columns button { min-height: 30px; margin-block: -6px }
+#radar-columns [aria-sort]:not([aria-sort=none]) button, #radar-columns button:hover { color: var(--accent) }
+#radar-rows button { padding: 5px 10px; margin-left: 4px; font-size: 12px; color: var(--accent) }
+#radar-rows button:disabled { opacity: .6 }
+.mon-list table { font-size: 14px }
+.mon-list tr:is(:hover, :focus-within) td { background-color: var(--elevated) }
+.mon-list :is(th, td):first-child { background-color: var(--panel); position: sticky; left: 0; z-index: 1; border-right: 1px solid var(--rule) }
+.mon-list :is(th, td), #quality :is(th, td) { padding: 11px clamp(10px, 1.3vw, var(--pad)) }
+.mon-trend { width: 98px; height: 28px; vertical-align: middle; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round }
+.mon-pagination { border-top: 1px solid var(--rule); font-size: 12px; color: var(--secondary) }
+.mon-pagination div { display: flex; align-items: center; gap: 14px }
+.mon-pagination button:disabled { cursor: default; opacity: .45 }
+#quality { margin-bottom: var(--gap) }
+#quality-symbol {
+  color: var(--text);
+  background: var(--elevated);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 6px 10px;
+  font: inherit;
+  max-width: 100%;
+}
+#quality-filters { padding: 0 var(--pad) 12px }
+#quality .table-wrap { max-height: 380px; scrollbar-width: thin }
+#quality th { position: sticky; top: 0; background: var(--panel); z-index: 1 }
+#quality .note { border-top: 1px solid var(--rule) }
+#quality progress { display: inline-block; width: clamp(40px, 8vw, 100px); height: 5px; margin-right: 8px; vertical-align: middle; accent-color: currentColor }
+#quality progress::-webkit-progress-bar { background: var(--line) }
+#quality progress::-webkit-progress-value { background: currentColor }
+.mon-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--amber) }
+.mon-state::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor }
+.mon-ok { color: var(--up) }
+.mon-missing { color: var(--down) }
+.mon-event { color: var(--muted) }
+@container (width < 560px) {
+  .mon-breadth { grid-template-columns: minmax(0, 1fr); gap: 18px }
+  #radar-distribution > div { grid-template-rows: auto 54px auto }
+}
+@media (max-width: 990px) {
+  .mon-panels { grid-template-columns: minmax(0, 1fr) }
+  #radar-news { max-height: 110px }
+}
+@media (max-width: 740px) {
+  .mon-toolbar .field { width: 100% }
+  .mon-list table { font-size: 12px }
+  .mon-list .asset { font-size: 12px }
+  .mon-list .asset small { display: none }
+  .mon-list .asset .coin { width: 22px; height: 22px }
+  .mon-list td:first-child { max-width: 125px }
+  .mon-tabs { gap: 2px }
+  .mon-tabs button { padding: 8px 7px; font-size: 12px }
+  .mon-pagination div { flex: 1; justify-content: space-between }
+  .mon-toolbar .field input { font-size: 16px }
+}
+@media (max-width: 660px) {
+  /* Make every quote and action visible without a horizontal scroll. The
+     original headers remain interactive, with the same ordering state. */
+  .mon-list :is(table, thead, tbody), #quality :is(table, tbody) { display: block }
+  #radar-columns {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 12px;
+    padding: 6px var(--pad);
+    border-top: 1px solid var(--rule);
+    background: color-mix(in srgb, var(--bg) 45%, var(--panel));
+  }
+  #radar-columns th { position: static; font-size: 11px; padding: 0; border: 0; background: none }
+  #radar-columns button { margin: 0 }
+  #radar-columns th:nth-last-child(-n+2) { display: none }
+  #radar-rows tr {
+    padding: 12px var(--pad) 14px;
+    border-top: 1px solid var(--line);
+    display: grid;
+    gap: 9px 5px;
+    align-items: center;
+    grid-template-columns: minmax(0, 1fr) minmax(0, .82fr) minmax(0, 1.05fr);
+    grid-template-areas: 'pair pair tools' 'last trend day' 'short hour volume';
+  }
+  #radar-rows td, #quality-rows td {
+    position: static;
+    max-width: none;
+    background: none;
+    padding: 0;
+    border: 0;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  #radar-rows tr:has(button + button) td:first-child { grid-column: 1 }
+  #radar-rows tr:has(button + button) td:last-child { grid-column: 2 / -1 }
+  #radar-rows [data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 1px;
+    font-weight: 400;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  #radar-rows td:first-child { grid-area: pair }
+  #radar-rows .asset { font-size: 14px }
+  #radar-rows td:nth-child(2) { grid-area: last; text-align: left; font-weight: 650 }
+  #radar-rows td:nth-child(3) { grid-area: day; font-weight: 650 }
+  #radar-rows td:nth-child(4) { grid-area: short; text-align: left }
+  #radar-rows td:nth-child(5) { grid-area: hour; text-align: center }
+  #radar-rows td:nth-child(6) { grid-area: volume }
+  #radar-rows td:nth-child(7) { grid-area: trend; text-align: center }
+  #radar-rows td:last-child { grid-area: tools }
+  .mon-trend { width: min(98px, 100%) }
+  #quality thead { display: none }
+  #quality-rows tr {
+    display: grid;
+    padding: 10px var(--pad);
+    border-top: 1px solid var(--rule);
+    gap: 4px 6px;
+    grid-template-columns: auto 1fr;
+  }
+  #quality-rows td:nth-child(3), #quality-rows td:nth-child(4) { color: var(--muted); font-size: 11px }
+  #quality-rows td:nth-child(3) { text-align: left }
+  #quality-rows td:nth-child(3)::before { content: '距今 ' }
+  #quality-rows td:last-child { display: none }
+  #quality-rows td:last-child:has(progress) { display: flex; grid-column: 1 / -1; align-items: center; font-size: 12px }
+  #quality-rows td:last-child::before { content: '窗口覆盖'; color: var(--muted) }
+  #quality-rows progress { flex: 1; margin-inline: 10px }
+}
+@media (max-width: 400px) {
+  .mon-tabs button { padding: 8px 6px }
+  #radar-distribution > div > span { font-size: 9px }
+}

@@ -1,0 +1,60 @@
+#history { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); min-width: 0 }
+#history .panel-heading { flex-wrap: wrap; row-gap: 6px; padding-block: 10px }
+#history .tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere }
+#history-form {
+  display: grid; align-items: end; gap: 12px; padding: 0 var(--pad);
+  grid-template-columns: 1fr 1.15fr 1fr 1fr 1.3fr 1.3fr auto;
+}
+#history-form:has(#history-end:disabled) { grid-template-columns: 1fr 1.15fr 1fr 2fr 1.3fr auto }
+#history-form label { display: grid; gap: 6px; font-size: 12px; color: var(--muted); min-width: 0 }
+#history-form input, #history select {
+  width: 100%; min-width: 0; height: 40px; border: 1px solid var(--line); border-radius: 8px;
+  font: inherit; font-size: 13px; color: var(--text); padding-inline: 10px; background: var(--bg);
+}
+#history-form input:hover, #history select:hover, #history .hist-buttons button:enabled:hover { border-color: var(--accent) }
+#history button:disabled { opacity: .44; cursor: default }
+#history select { cursor: pointer }
+#history #history-symbol { text-transform: uppercase }
+#history .primary-button { color: var(--bg); min-width: 76px }
+#history-query { min-height: 40px }
+#history-status { min-height: 70px }
+#history-readout, #history .hist-transport, #history .hist-pager, #history .hist-buttons {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--secondary); font-size: 12px;
+}
+#history-readout { padding: 0 var(--pad) 8px; gap: 6px 14px }
+#history-readout b { font-size: 18px; letter-spacing: -.35px }
+#history-readout time { color: var(--muted) }
+#history-chart { height: clamp(275px, 38vh, 510px); margin-inline: 12px; touch-action: pan-y }
+#history .hist-transport, #history .hist-pager {
+  border-top: 1px solid var(--rule); padding: 13px var(--pad); justify-content: space-between; gap: 12px;
+}
+#history .hist-transport { margin-top: 10px }
+#history-slider { flex: 1; min-width: 40px; height: 30px; cursor: pointer; accent-color: var(--accent) }
+#history #history-speed { width: 70px; height: 36px }
+#history-position { min-width: 10ch; text-align: center; color: var(--text) }
+#history .hist-buttons button { padding: 0 12px; height: 32px; background: var(--elevated); border: 1px solid var(--line); font-weight: 550 }
+#history .hist-data .note { padding-top: 0; overflow-wrap: anywhere }
+#history-lines button { font-size: 18px; line-height: 1 }
+#history-table { max-height: 420px; scrollbar-width: thin }
+#history-table :is(td, th) { padding: 11px var(--pad); font-size: 12px }
+#history-table th { position: sticky; top: 0; z-index: 2; background: var(--elevated) }
+#history-table td:first-child { position: sticky; left: 0; z-index: 1; background: var(--panel); color: var(--secondary) }
+#history-table th:first-child { left: 0; z-index: 3 }
+#history-table tr:hover td { background: var(--elevated) }
+#history-table summary { color: var(--accent); cursor: pointer }
+#history-table pre { text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; width: clamp(200px, 32vw, 600px); color: var(--secondary) }
+@media (max-width: 1080px) {
+  #history-form, #history-form:has(#history-end:disabled) { grid-template-columns: repeat(4, minmax(0, 1fr)) }
+  #history-form:has(#history-end:disabled) label:has(#history-kind) { grid-column: span 2 }
+}
+@media (max-width: 700px) {
+  #history-form, #history-form:has(#history-end:disabled) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+  #history-form:has(#history-end:disabled) label:has(#history-kind) { grid-column: auto }
+  #history-form input, #history select { font-size: 13px; padding-inline: 6px }
+  #history-query { grid-column: 1/-1 }
+  #history-chart { margin-inline: 6px }
+  #history .hist-transport { gap: 8px }
+  #history-slider { order: -1; flex: 1 0 100% }
+  #history-table :is(th:first-child,td:first-child) { left: auto }
+  #history .hist-buttons button { padding-inline: 8px }
+}

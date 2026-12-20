@@ -7,9 +7,17 @@
   <title>行情总览 · MarketDataHub</title>
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/terminal.css">
+  <link rel="stylesheet" href="/technicals.css">
+  <link rel="stylesheet" href="/monitor.css">
+  <link rel="stylesheet" href="/history.css">
   <script src="/charts.js" defer></script>
   <script src="/icons.js" defer></script>
+  <script src="/technicals.js" defer></script>
   <script src="/chart.js" defer></script>
+  <script src="/research.js" defer></script>
+  <script src="/monitor.js" defer></script>
+  <script src="/history.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/updates.js" defer></script>
 </head>
@@ -56,6 +64,9 @@
       </div>
       <nav aria-label="主导航">
         <a href="#market" aria-current="page"><i data-icon="grid"></i>行情总览</a>
+        <a href="#derivatives" data-research><i data-icon="layers"></i>合约研究</a>
+        <a href="#radar"><i data-icon="radar"></i>市场雷达</a>
+        <a href="#history"><i data-icon="history"></i>历史回放</a>
         <a href="#forecasts"><i data-icon="target"></i>预测核验</a>
         <a href="#system"><i data-icon="pulse"></i>系统状态</a>
       </nav>
@@ -164,6 +175,21 @@
         </section>
       </aside>
     </section>
+    <section id="research" hidden>
+      <div class="desk-controls">
+        <div class="studies" aria-label="研究模块">
+          <a href="#derivatives">合约数据</a><a href="#ratios">多空分析</a><a href="#flow">资金流向</a>
+          <a href="#liquidations">爆仓监控</a><a href="#depth">盘口分析</a><a href="#basis">现货对比</a>
+        </div>
+        <div class="switch" id="hours" role="group" aria-label="研究时间范围">
+          <button data-hours="1">1H</button><button data-hours="4">4H</button>
+          <button data-hours="12">12H</button><button data-hours="24" aria-pressed="true">24H</button>
+        </div>
+      </div>
+      <div id="research-body"></div>
+    </section>
+    <section id="radar" hidden></section>
+    <section id="history" hidden></section>
     <section id="forecasts" hidden>
       <article class="panel">
         <div class="panel-heading"><h1><i data-icon="target"></i>预测核验</h1><span class="muted">最近 10 次正式预测</span></div>
@@ -171,10 +197,12 @@
         <div class="table-wrap"><table><thead><tr><th>发布时间</th><th>基准价</th><th>1h 主方向</th><th>规则估计</th><th>1h 验证区间</th><th>15m</th><th>1h</th><th>4h</th></tr></thead><tbody id="records"></tbody></table></div>
         <p class="note" id="scores-note"></p>
       </article>
+      <div id="review"></div>
     </section>
     <section id="system" hidden>
       <div id="storage-alert" class="storage-alert" role="status" hidden></div>
       <div class="health" id="health"></div>
+      <div id="quality"></div>
       <div class="system-grid">
         <article class="panel watch-admin">
           <div class="panel-heading"><h1><i data-icon="star"></i>永久关注合约</h1><span class="muted" id="watch-limit"></span></div>

@@ -39,6 +39,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --requirement requirements.txt
 COPY admin.py atomic_file.py archive.py archive_metrics.py bridge.py collector.py compaction.py container_health.py health.py releases.py storage.py verifier.py web.py ./
+COPY history.py insights.py research.py ./
 COPY skills/nofx-futures-analysis/scripts ./skills/nofx-futures-analysis/scripts
 COPY web ./web
 COPY --from=charts /src/node_modules/lightweight-charts/LICENSE ./node_modules/lightweight-charts/

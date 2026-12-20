@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import archive
 import compaction
+from research import HEAT_SLOTS, HEAT_STEP
 from storage import (CORE, DAY, DERIVATIVES, MINUTE, ROOT, WIDTH, cache_indicators, database,
                      archive_status, frame_start, get, missing_start, now_ms, public, put, queue_event,
                      sample, save_bars, validate_bars, watchlist)
@@ -81,6 +82,15 @@ def stream_event(db, event, now):
         save_depth(db, symbol, dict(T=timestamp, bids=row['bids'] if 'bids' in row else row['b'],
                                    asks=row['asks'] if 'asks' in row else row['a'],
                                    lastUpdateId=row.get('u', row.get('lastUpdateId'))), prefix)
+        if market == 'futures':
+            # A small, persistent ring for the heatmap. Copy the first real 20-level
+            # snapshot in each slot; no extra raw events or full-book REST responses.
+            bucket = timestamp//HEAT_STEP
+            db.execute('''INSERT INTO latest(symbol,name,updated,payload)
+                          SELECT symbol,?,updated,payload FROM latest WHERE symbol=? AND name='depth' AND updated=?
+                          ON CONFLICT(symbol,name) DO UPDATE SET updated=excluded.updated,payload=excluded.payload
+                          WHERE latest.updated<?''',
+                       (f'heat20:{bucket % HEAT_SLOTS}', symbol, timestamp, bucket*HEAT_STEP))
     elif plain == 'ticker':
         close = row.get('C', timestamp)
         put(db, symbol, prefix+'ticker', close, dict(symbol=symbol, closeTime=close, lastPrice=row['c'],

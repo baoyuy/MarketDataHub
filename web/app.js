@@ -6,7 +6,9 @@ const units = ['15m', '1h', '4h'];
 const frames = [...document.querySelectorAll('[data-frame]')].map((button) => button.dataset.frame);
 const coverageFrames = [...frames, 'spot_1m', 'spot_5m'];
 const state = { symbols: [], symbol: '', frame: '15m', side: 'both', view: 'market', detail: null, usage: 'days' };
-let activeRequest, feed;
+const studies = [...document.querySelectorAll('.studies a')].map((link) => link.hash.slice(1));
+let studyHours = 24, reviewUnit = '1h';
+let activeRequest, feed, nextObservation;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -438,6 +440,7 @@ function renderSystem(data) {
       : '等待首批原始事件 · 按 UTC 日期、市场和事件类型分区';
   byId('archive-note').className = `note ${archive.error ? 'down' : ''}`;
   renderStorage(archive);
+  Monitor.quality(data.quality || []);
   renderWatchConfig(data.watchlist || { symbols: [], limit: 32 });
   byId('coverage').replaceChildren(...data.symbols.map((item) => {
     const row = element('tr');
@@ -589,30 +592,36 @@ function receiveCandles(payload, streamed = false) {
 }
 
 function view() {
-  return ['#forecasts', '#system'].includes(location.hash) ? location.hash.slice(1) : 'market';
+  const key = location.hash.slice(1);
+  return [...studies, 'forecasts', 'system', 'history', 'radar'].includes(key) ? key : 'market';
 }
 
 function navigate() {
+  if (state.view === 'history') HistoryDesk.close();
   state.view = view();
+  Research.clear();
   if (state.view !== 'market') {
     resetCandles();
     if (byId('chart-panel').classList.contains('expanded')) expand();
   }
-  for (const anchor of document.querySelectorAll('nav a')) {
-    if (anchor.hash === `#${state.view}`) {
+  const inDesk = studies.includes(state.view);
+  for (const anchor of document.querySelectorAll('nav a, .studies a')) {
+    if (anchor.hash === `#${state.view}` || (anchor.hasAttribute('data-research') && inDesk)) {
       anchor.setAttribute('aria-current', 'page');
       document.title = `${anchor.textContent} · MarketDataHub`;
     } else anchor.removeAttribute('aria-current');
   }
   updateVisibility();
   window.scrollTo(0, 0);
-  refresh();
+  refresh(true);
 }
 
 function updateVisibility() {
-  const enabled = Boolean(state.symbol) || state.view === 'system';
-  for (const key of ['market', 'forecasts', 'system']) byId(key).hidden = !enabled || state.view !== key;
-  byId('ticker').hidden = !state.symbol || state.view === 'system';
+  const independent = ['system', 'history', 'radar'].includes(state.view);
+  const enabled = Boolean(state.symbol) || independent;
+  for (const key of ['market', 'forecasts', 'system', 'radar', 'history']) byId(key).hidden = !enabled || state.view !== key;
+  byId('research').hidden = !enabled || !studies.includes(state.view);
+  byId('ticker').hidden = !state.symbol || independent;
   byId('empty').hidden = enabled;
 }
 
@@ -637,7 +646,25 @@ async function mutate(path, options) {
   return payload;
 }
 
-async function refresh() {
+async function fetchStudy(controller) {
+  const {signal} = controller;
+  const params = new URLSearchParams({symbol: state.symbol, view: state.view, hours: studyHours});
+  const data = await request(`/api/research?${params}`, signal);
+  if (signal.aborted || activeRequest !== controller) return;
+  Research.render(data);
+  // Monitor fresh forced trades and top-of-book changes without refetching the
+  // entire watchlist. The regular overview cycle aborts any obsolete request.
+  if (!['liquidations', 'depth'].includes(state.view)) return;
+  nextObservation = setTimeout(() => {
+    if (signal.aborted || document.hidden || activeRequest !== controller) return;
+    fetchStudy(controller).catch(() => {
+      if (!signal.aborted) showError('研究数据刷新中断，正在等待下一次重试。');
+    });
+  }, 3000);
+}
+
+async function refresh(enter = false) {
+  clearTimeout(nextObservation);
   activeRequest?.abort();
   const controller = new AbortController();
   activeRequest = controller;
@@ -648,6 +675,7 @@ async function refresh() {
     const overview = await request(`/api/overview${state.view === 'system' ? '?coverage=1' : ''}`, controller.signal);
     if (controller.signal.aborted) return;
     state.symbols = overview.symbols;
+    state.watchlist = overview.watchlist?.symbols || [];
     state.services = overview.services;
     const archive = overview.archive;
     const issues = Object.values(state.services).some((service) => service.status !== 'healthy')
@@ -656,7 +684,7 @@ async function refresh() {
     const current = state.symbols.find((item) => item.symbol === state.symbol) || state.symbols[0];
     if (state.symbol !== (current?.symbol || '')) setSymbol(current?.symbol || '');
     updateVisibility();
-    if (!current || state.view === 'system') {
+    if (!current || ['system', 'history', 'radar'].includes(state.view)) {
       const healthy = !issues && overview.mode !== 'offline';
       byId('mode').textContent = overview.mode === 'offline' ? '离线浏览' : healthy ? '服务正常' : '服务需检查';
       byId('status').className = `badge ${healthy ? 'up' : ''}`;
@@ -665,20 +693,30 @@ async function refresh() {
       byId('empty-title').textContent = '等待首批行情';
       byId('empty-note').textContent = '采集器写入行情或挂载本地快照后，页面会自动更新。';
       if (state.view === 'system') renderSystem(overview);
+      if (state.view === 'history' && (enter || !byId('history-form'))) HistoryDesk.open(state.symbol);
+      if (state.view === 'radar') {
+        const radar = await request('/api/radar', controller.signal);
+        if (!controller.signal.aborted) Monitor.radar(radar);
+      }
       return;
     }
     if (feed && current.quote.source !== feed.source) resetCandles();
     renderList();
     renderTicker(current);
+    if (studies.includes(state.view)) {
+      return await fetchStudy(controller);
+    }
     const path = `/api/symbols/${state.symbol}`;
-    const [detail, history] = await Promise.all([
+    const [detail, history, review] = await Promise.all([
       request(path, controller.signal),
-      state.view === 'market' ? requestHistory(path, controller.signal) : null
+      state.view === 'market' ? requestHistory(path, controller.signal) : null,
+      state.view === 'forecasts' ? request(`/api/review?symbol=${state.symbol}&unit=${reviewUnit}`, controller.signal) : null
     ]);
     if (controller.signal.aborted) return;
     state.detail = detail;
     renderTicker(detail);
     renderForecasts();
+    if (review) Research.review(review);
     if (history) {
       receiveCandles(history);
       renderBook();
@@ -699,6 +737,7 @@ async function refresh() {
 }
 
 function setSymbol(symbol) {
+  Research.clear();
   state.symbol = symbol;
   state.quote = null;
   state.detail = null;
@@ -758,7 +797,20 @@ byId('coverage-head').append(...coverageFrames.map((frame) => element('th', fram
 wireSwitch('side', renderBook);
 wireSwitch('usage', renderUsage);
 wireSwitch('frame', () => { resetCandles(); refresh(); });
-byId('refresh').addEventListener('click', refresh);
+byId('refresh').addEventListener('click', () => refresh(state.view === 'history'));
+byId('hours').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-hours]');
+  if (!button || Number(button.dataset.hours) === studyHours) return;
+  studyHours = Number(button.dataset.hours);
+  for (const item of byId('hours').children) item.setAttribute('aria-pressed', String(button === item));
+  Research.clear();
+  refresh();
+});
+byId('review').addEventListener('change', (event) => {
+  if (event.target.id !== 'review-unit') return;
+  reviewUnit = event.target.value;
+  refresh();
+});
 byId('choose').addEventListener('click', openPicker);
 byId('search').addEventListener('click', openPicker);
 byId('query').addEventListener('input', renderPicker);

@@ -2,7 +2,7 @@
   "name": "market-data-hub",
   "private": true,
   "scripts": {
-    "test": "node --test tests/dashboard.test.mjs"
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "lightweight-charts": "5.4.0"

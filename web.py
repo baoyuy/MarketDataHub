@@ -9,15 +9,19 @@ import re
 import select
 import socket
 import sqlite3
+import threading
 import time
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import admin
 import archive_metrics
+import history
+import insights
+import research
 import releases
 from storage import (MAX_WATCH, WIDTH, add_watch, archive_status, configured_watchlist,
                      database, frame_start, remove_watch, watchlist)
@@ -30,7 +34,9 @@ DEFAULT_STATIC = ROOT/'web'
 SYMBOL = re.compile(r'[A-Z0-9]{1,32}USDT')
 FRAMES = (*WIDTH, 'spot_1m', 'spot_5m')
 CHARTS = ROOT/'node_modules/lightweight-charts'
-STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates.js', 'mark.svg'}
+STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates.js', 'mark.svg',
+          'terminal.css', 'research.js', 'technicals.css', 'technicals.js', 'history.css',
+          'history.js', 'monitor.js', 'monitor.css'}
 LOGIN_FILES = {'/login': 'login.html', '/login.css': 'login.css', '/login.js': 'login.js'}
 HOST = re.compile(r'([a-z0-9.-]{1,253}|\[::1\])(?::[0-9]{1,5})?')
 UPDATE_SOCKET = '/run/mdh-updater/control.sock'
@@ -356,6 +362,7 @@ def overview(data=DEFAULT_DATA, now=None, include_coverage=False):
             'database': {'available': db is not None,
                          'sizeMiB': round(database_path.stat().st_size/1048576, 2) if database_path.exists() else 0},
             'archive': archive,
+            'quality': insights.quality(db, now) if include_coverage else [],
             'watchlist': {'symbols': configured, 'limit': MAX_WATCH},
             'services': services,
             'symbols': symbols,
@@ -451,13 +458,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                          "frame-ancestors 'none'; form-action 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'")
         super().end_headers()
 
-    def send_bytes(self, body, content_type, status=HTTPStatus.OK, *, cookie=None):
+    def send_bytes(self, body, content_type, status=HTTPStatus.OK, *, cookie=None, filename=None):
         self.send_response(status)
         if status != HTTPStatus.NO_CONTENT:
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
         if status == HTTPStatus.TOO_MANY_REQUESTS:
             self.send_header('Retry-After', '60')
+        if filename:
+            fallback = filename if filename.isascii() else 'market-'+filename.split('-', 1)[1]
+            self.send_header('Content-Disposition', f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(filename)}')
         if cookie is not None:
             flags = 'HttpOnly; SameSite=Lax' + ('' if self.local else '; Secure')
             self.send_header('Set-Cookie', f'{self.cookie_name}={cookie}; Path=/; '
@@ -569,6 +579,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if request.path == '/api/overview':
                 coverage_requested = parse_qs(request.query).get('coverage') == ['1']
                 return self.send_json(overview(self.data_dir, include_coverage=coverage_requested))
+            if request.path in ('/api/history', '/api/radar', '/api/research', '/api/review'):
+                return self.analysis_route(request)
             if request.path == '/api/watchlist':
                 db = open_database(self.data_dir)
                 if db is None:
@@ -597,6 +609,53 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_error_json(HTTPStatus.BAD_REQUEST, 'invalid request')
         except (OSError, sqlite3.Error):
             self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, 'market data not ready')
+
+    def analysis_route(self, request):
+        params = parse_qs(request.query, max_num_fields=12, keep_blank_values=True, strict_parsing=True)
+        if any(len(v) != 1 or len(v[0]) > 64 for v in params.values()):
+            raise ValueError
+        args = {k: v[0] for k, v in params.items()}
+        path, now = request.path, now_ms()
+        slots = self.server.exports if path == '/api/history' else self.server.analytics
+        if not slots.acquire(blocking=False):
+            return self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '查询繁忙，请稍后重试。')
+        try:
+            symbol = args.get('symbol', '')
+            if path == '/api/review':
+                if not SYMBOL.fullmatch(symbol) or set(args)-{'symbol', 'unit'}:
+                    raise ValueError
+                return self.send_json(insights.review(self.data_dir/'klines'/symbol, now, args.get('unit', '1h')))
+            db = open_database(self.data_dir)
+            try:
+                if path == '/api/history':
+                    try:
+                        result = history.query(db, self.data_dir, args, now)
+                    except ValueError as error:
+                        # Only relay deliberately authored validation messages.
+                        message = str(error) if str(error).endswith('。') else '历史查询失败，请检查参数或数据。'
+                        return self.send_error_json(HTTPStatus.BAD_REQUEST, message)
+                elif path == '/api/radar' and not args:
+                    result = insights.radar(db, now)
+                elif path == '/api/research':
+                    view = args.get('view')
+                    hours = args.get('hours', '24')
+                    if (set(args)-{'symbol', 'view', 'hours'} or view not in research.VIEWS or
+                            not SYMBOL.fullmatch(symbol) or hours not in ('1', '4', '12', '24')):
+                        raise ValueError
+                    result = research.query(db, self.data_dir, symbol, view, int(hours), now)
+                else:
+                    raise ValueError
+            finally:
+                if db is not None:
+                    db.close()
+            if isinstance(result, tuple):
+                name, mime, body = result
+                if not re.fullmatch(r'[^\W_]{1,32}USDT-[a-zA-Z0-9_-]+\.(csv|parquet)', name):
+                    raise ValueError
+                return self.send_bytes(body, mime, filename=name)
+            return self.send_json(result)
+        finally:
+            slots.release()
 
     def candle_stream(self, symbol, frame):
         if not SYMBOL.fullmatch(symbol) or frame not in WIDTH:
@@ -715,6 +774,8 @@ class DashboardServer(ThreadingHTTPServer):
         if self.admin_host and not HOST.fullmatch(self.admin_host):
             raise ValueError('MDH_ADMIN_HOST 只填写域名和非默认端口，不包含协议或路径。')
         self.sessions = admin.Sessions(admin_dir or admin.admin_dir())
+        self.analytics = threading.BoundedSemaphore(4)
+        self.exports = threading.BoundedSemaphore(2)
         super().__init__(address, DashboardHandler)
 
 

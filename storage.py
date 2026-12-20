@@ -30,6 +30,9 @@ WATCH = ('XRPUSDT', 'DOGEUSDT', 'BNBUSDT')
 DEFAULT_WATCH = CORE+WATCH
 MAX_WATCH = 32
 SYMBOL = re.compile(r'[A-Z0-9]{1,32}USDT')
+# Exchange-wide summaries can include non-Latin names. This pattern is only
+# for read-only market data, never subscriptions, file paths or forecast IDs.
+MARKET_SYMBOL = re.compile(r'[^\W_]{1,32}USDT')
 DERIVATIVES = ('openInterestHist', 'takerlongshortRatio', *public.RATIOS)
 
 
