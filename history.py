@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import re
+import zipfile
 from datetime import date
 
 import archive
@@ -17,6 +18,8 @@ EVENT_LIMIT = 512
 PART_LIMIT = 96
 READ_BUDGET = 24 * 1024**2
 EVENT_BUDGET = 2 * 1024**2
+BUNDLE_LIMIT = 8
+BUNDLE_BUDGET = 24 * 1024**2
 BAR_FIELDS = ('openMs', 'open', 'high', 'low', 'close', 'volume', 'closeMs', 'quoteVolume',
               'trades', 'takerBuyVolume', 'takerBuyQuoteVolume')
 INTEGER_FIELDS = ('openMs', 'closeMs', 'trades')
@@ -57,13 +60,16 @@ def _options(db, day):
     return dict(symbols=sorted(s for s in symbols if MARKET_SYMBOL.fullmatch(s)), kinds=kinds)
 
 
-def _bars(db, symbol, frame, start, cursor, until):
+def _bars(db, symbol, frame, start, cursor, until, keep):
     if cursor >= until:
-        return [], None
+        return [], None, False
+    has_anchor = cursor > 0 and cursor >= start and db.execute(
+        'SELECT 1 FROM candles WHERE symbol=? AND frame=? AND opened=?', (symbol, frame, cursor)).fetchone()
     selected = db.execute('''SELECT opened,payload FROM candles
         WHERE symbol=? AND frame=? AND opened>=? AND opened<? ORDER BY opened LIMIT ?''',
         (symbol, frame, max(start, cursor+1), until, BAR_LIMIT+1)).fetchall()
-    _release(db)
+    if not keep:
+        _release(db)
     rows = []
     for opened, payload in selected[:BAR_LIMIT]:
         bar = json.loads(payload)
@@ -71,7 +77,7 @@ def _bars(db, symbol, frame, start, cursor, until):
             raise ValueError('历史 K 线字段不完整。')
         rows.append({key: int(value) if key in INTEGER_FIELDS else str(value)
                      for key, value in zip(BAR_FIELDS, bar)})
-    return rows, selected[BAR_LIMIT-1][0] if len(selected) > BAR_LIMIT else None
+    return rows, selected[BAR_LIMIT-1][0] if len(selected) > BAR_LIMIT else None, bool(has_anchor)
 
 
 def _arrow():
@@ -84,6 +90,11 @@ def _arrow():
 def _parts(db, group, cursor, until):
     # The primary key orders canonical paths by partition, then by first ID.
     # A compaction between pages may have merged the cursor into a larger part.
+    # The first page inherits BEGIN from the HTTP handler. Subsequent pages
+    # must pin the seek and the scan together again: otherwise a merge between
+    # the two can move the next file below `lower` and look like end-of-data.
+    if not db.in_transaction and db.execute('PRAGMA query_only').fetchone()[0]:
+        db.execute('BEGIN')
     prefix = archive.part_path(group, 1, 1).rsplit('-', 2)[0] + '-'
     lower, upper = prefix, prefix+'~'
     if until is None:
@@ -170,11 +181,85 @@ def _download(page, fmt):
     return name, 'application/vnd.apache.parquet', out.getvalue()
 
 
+def _bundle(db, data, params, now):
+    """Preview first, then regenerate and verify all pages before sending a byte.
+
+    Keep a single read snapshot for candles. Parquet readers instead use immutable
+    IDs up to the original high watermark; compaction may change page boundaries,
+    so the digest includes both page contents and exact continuation cursors.
+    """
+    args = params.copy()
+    fmt = args.pop('format', 'json')
+    expected = args.pop('digest', None)
+    limit = _number(args.pop('batch'))
+    if (not 1 <= limit <= BUNDLE_LIMIT or args.get('source') == 'options' or 'until' not in args
+            or 'snapshot' not in args or fmt not in ('json', 'csv', 'parquet')
+            or (fmt == 'json') != (expected is None)):
+        raise ValueError('批量导出需先查询，再按快照预检 1 至 8 批。')
+    # Never spill exports to the container's 32 MiB tmpfs. Only one page is
+    # materialised at a time and no partial ZIP is sent on failure.
+    out = io.BytesIO()
+    parts = []
+    manifest = dict(pages=parts, rows=0)
+    with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as bundle:
+        for index in range(limit):
+            page = _page(db, data, args, now, keep=True)
+            if index == 0:
+                manifest.update({key: page[key] for key in ('symbol', 'market', 'source', 'frame', 'kind',
+                                'start', 'end', 'cursor', 'until') if key in page})
+                args.pop('snapshot')
+                args['until'] = str(page['until'])
+            part = dict(cursor=page['cursor'], next=page['next'], rows=len(page['rows']), snapshot=page['snapshot'])
+            if 'gaps' in page:
+                part.update(gaps=page['gaps'], boundaryGaps=page['boundaryGaps'])
+            if part['rows']:
+                part['volume'] = f'{index+1:02d}'
+                if fmt != 'json':
+                    _, _, body = _download(page, fmt)
+                    if out.tell()+len(body) > BUNDLE_BUDGET:
+                        raise ValueError('压缩包过大，请减少批数后重试。')
+                    bundle.writestr(f"{part['volume']}.{fmt}", body)
+                    del body
+            parts.append(part)
+            manifest['rows'] += part['rows']
+            manifest['next'] = part['next']
+            del page
+            if part['next'] is None:
+                break
+            if part['next'] <= part['cursor']:
+                raise ValueError('分页未推进，请重新查询。')
+            args['cursor'] = str(part['next'])
+        _release(db)
+        encoded = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+        manifest['digest'] = hashlib.sha256(encoded).hexdigest()
+        if fmt == 'json':
+            return manifest
+        if expected != manifest['digest']:
+            raise ValueError('批量导出期间数据或分页已变动，请重新查询。')
+        manifest['format'] = fmt
+        bundle.writestr('manifest.json', json.dumps(manifest, ensure_ascii=False, indent=2).encode())
+    if out.tell() > BUNDLE_BUDGET:
+        raise ValueError('压缩包过大，请减少批数后重试。')
+    category = (manifest.get('kind') or manifest['frame']).replace(':', '_')
+    name = (f"{manifest['symbol']}-{manifest['market']}-{category}-{manifest['start']}-"
+            f"{manifest['cursor']}-{fmt}.zip")
+    return name, 'application/zip', out.getvalue()
+
+
 def query(db, data, params, now):
-    """Return one page or its download. UTC dates use open time for bars and event time for raw data."""
-    valid = {'symbol', 'market', 'source', 'frame', 'kind', 'start', 'end', 'cursor', 'until', 'format', 'snapshot'}
+    """Return a page, a download or a bounded ZIP preview/export. Dates use UTC."""
+    valid = {'symbol', 'market', 'source', 'frame', 'kind', 'start', 'end', 'cursor', 'until',
+             'format', 'snapshot', 'batch', 'digest'}
     if set(params)-valid or not all(isinstance(v, str) and 0 < len(v) <= 64 for v in params.values()):
         raise ValueError('历史查询参数无效。')
+    if 'batch' in params:
+        return _bundle(db, data, params, now)
+    if 'digest' in params:
+        raise ValueError('历史查询参数无效。')
+    return _page(db, data, params, now)
+
+
+def _page(db, data, params, now, *, keep=False):
     first = params.get('start', event_day(now))
     last = params.get('end', first)
     start, end = _midnight(first), _midnight(last)+DAY
@@ -200,9 +285,10 @@ def query(db, data, params, now):
             raise ValueError('不支持该 K 线周期。')
         key = 'spot_'+frame if market == 'spot' else frame
         until = min(end, until if until is not None else end, frame_start(frame, now))
-        rows, more = _bars(db, symbol, key, start, cursor, until)
+        rows, more, anchor = _bars(db, symbol, key, start, cursor, until, keep)
         gaps = sum(max(0, (b['openMs']-a['openMs'])//WIDTH[frame]-1) for a, b in zip(rows, rows[1:]))
-        page.update(frame=frame, limit=BAR_LIMIT, gaps=gaps)
+        boundary = max(0, (rows[0]['openMs']-cursor)//WIDTH[frame]-1) if rows and anchor else 0
+        page.update(frame=frame, limit=BAR_LIMIT, gaps=gaps, boundaryGaps=boundary)
     elif source == 'events':
         kind = params.get('kind', 'aggTrade')
         if first != last or not re.fullmatch(r'[a-zA-Z0-9:_-]{1,48}', kind):

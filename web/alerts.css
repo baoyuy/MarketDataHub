@@ -1,0 +1,59 @@
+#market-notice {
+  display:flex; align-items:center; gap:12px; margin-bottom:var(--gap); padding:12px var(--pad); border-radius:10px;
+  color:var(--accent); background:var(--tint); border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);
+}
+#market-notice span { color:var(--text); overflow-wrap:anywhere }
+#market-notice time { margin-left:auto; font-size:12px }
+#alerts { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--gap) }
+#alerts :is(.desk-controls,.panel-heading) { flex-wrap:wrap; gap:8px 12px }
+#alerts .panel-heading { padding-block:12px }
+#alerts .alert-columns { display:grid; gap:var(--gap); grid-template-columns:minmax(340px,.43fr) minmax(0,1fr) }
+#alert-message { padding:8px 12px; border-inline-start:2px solid; background:var(--panel) }
+#alert-form { background:linear-gradient(140deg,color-mix(in srgb,var(--accent) 6%,var(--panel)),var(--panel) 56%) }
+#alert-reset { color:var(--accent); font-size:13px; min-height:30px }
+#alert-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px 12px; min-width:0; margin:0; padding:0 var(--pad) var(--pad); border:0 }
+#alert-fields:disabled { opacity:.55 }
+#alert-fields label { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; font-size:12px; color:var(--secondary) }
+#alerts select, #alerts input[type=number] {
+  appearance:auto; border-radius:7px; height:38px; min-width:0; padding:0 9px; font-size:14px; font-family:inherit;
+  color:var(--text); background:var(--bg); border:1px solid var(--line);
+}
+#alerts select, #alerts input[type=checkbox] { cursor:pointer; accent-color:var(--accent) }
+#alert-fields .alert-check { display:flex; align-items:center; gap:7px; font-size:13px; cursor:pointer; color:var(--text) }
+#alert-fields input[type=checkbox] { width:16px; height:16px; margin:0 }
+#alert-fields > :is(p,button) { grid-column:1/-1 }
+#alert-save { color:var(--bg) }
+#alert-hint { font-size:12px; min-height:36px }
+#alerts .alert-rules { display:flex; flex-direction:column }
+#alert-rules { flex:1; max-height:325px }
+#alert-rules .placeholder { min-height:165px }
+#alert-channels { display:flex; flex-wrap:wrap; gap:6px 22px; padding:14px var(--pad); border-top:1px solid var(--rule); color:var(--muted); font-size:12px }
+#alert-channels span::before { content:''; display:inline-block; width:6px; height:6px; border-radius:50%; margin:0 7px 1px 0; background:currentColor }
+#alerts details { padding:0 var(--pad) 14px; color:var(--muted); font-size:12px; line-height:1.9 }
+#alerts summary { cursor:pointer; width:fit-content; color:var(--secondary) }
+#alerts .table-wrap { scrollbar-width:thin }
+#alerts :is(td,th) { padding:11px clamp(12px,1.1vw,20px) }
+#alerts th { position:sticky; top:0; background:var(--elevated); z-index:1 }
+#alerts tr:hover td { background:color-mix(in srgb,var(--elevated) 50%,var(--panel)) }
+#alerts td small { display:block; font-size:11px; font-weight:400; color:var(--muted); margin-top:2px }
+#alerts .alert-actions { display:flex; justify-content:end; gap:6px }
+#alerts .alert-actions button { background:var(--elevated); padding:7px 9px; font-size:12px }
+#alerts .alert-actions button:hover { color:var(--accent) }
+#alerts .alert-actions button:last-child { color:var(--down) }
+#alerts .alert-actions button:disabled { opacity:.45; cursor:default }
+#alerts .alert-description { display:block; text-align:left; white-space:normal; min-width:215px; max-width:420px; overflow-wrap:anywhere }
+#alert-filter { max-width:100% }
+#alert-feed { max-height:510px }
+@media(max-width:1080px) {
+  #alerts .alert-columns { grid-template-columns:minmax(0,1fr) }
+  #alert-fields { grid-template-columns:repeat(4,minmax(0,1fr)) }
+  #alert-fields #alert-hint { min-height:0 }
+  #alert-fields #alert-save { grid-column:span 2 }
+}
+@media(max-width:650px) {
+  #alert-fields { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #market-notice { gap:7px; font-size:12px; flex-wrap:wrap }
+  #market-notice span { order:1; width:100% }
+  #alerts .alert-actions button { min-height:34px }
+  #alerts :is(th,td) { font-size:12px }
+}

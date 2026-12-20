@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="/technicals.css">
   <link rel="stylesheet" href="/monitor.css">
   <link rel="stylesheet" href="/history.css">
+  <link rel="stylesheet" href="/workstation.css">
+  <link rel="stylesheet" href="/alerts.css">
   <script src="/charts.js" defer></script>
   <script src="/icons.js" defer></script>
   <script src="/technicals.js" defer></script>
@@ -19,6 +21,8 @@
   <script src="/monitor.js" defer></script>
   <script src="/integrity.js" defer></script>
   <script src="/history.js" defer></script>
+  <script src="/workstation.js" defer></script>
+  <script src="/alerts.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/updates.js" defer></script>
 </head>
@@ -65,8 +69,10 @@
       </div>
       <nav aria-label="主导航">
         <a href="#market" aria-current="page"><i data-icon="grid"></i>行情总览</a>
+        <a href="#workstation"><i data-icon="candle"></i>联动看盘</a>
         <a href="#derivatives" data-research><i data-icon="layers"></i>合约研究</a>
         <a href="#radar"><i data-icon="radar"></i>市场雷达</a>
+        <a href="#alerts"><i data-icon="bell"></i>异动提醒</a>
         <a href="#history"><i data-icon="history"></i>历史回放</a>
         <a href="#forecasts"><i data-icon="target"></i>预测核验</a>
         <a href="#system"><i data-icon="pulse"></i>系统状态</a>
@@ -82,6 +88,7 @@
   <main class="container">
     <p id="error" role="alert" hidden></p>
     <a id="ops-notice" class="storage-alert" role="status" href="#system" hidden></a>
+    <a id="market-notice" role="status" href="#alerts" hidden></a>
     <section id="empty" class="panel empty-state" aria-live="polite">
       <i data-icon="pulse"></i><h1 id="empty-title">正在读取行情</h1><p id="empty-note">正在检查本地行情和预测台账</p>
       <a class="link" href="#system">查看系统状态 <i data-icon="arrow"></i></a>
@@ -177,6 +184,7 @@
         </section>
       </aside>
     </section>
+    <section id="workstation" aria-label="联动看盘与多币对比" hidden></section>
     <section id="research" hidden>
       <div class="desk-controls">
         <div class="studies" aria-label="研究模块">
@@ -191,6 +199,7 @@
       <div id="research-body"></div>
     </section>
     <section id="radar" hidden></section>
+    <section id="alerts" aria-label="异动提醒与大单监控" hidden></section>
     <section id="history" hidden></section>
     <section id="forecasts" hidden>
       <article class="panel">

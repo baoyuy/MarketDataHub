@@ -593,13 +593,18 @@ function receiveCandles(payload, streamed = false) {
   renderCandles();
 }
 
+const independentPages = ['system', 'history', 'radar', 'alerts'];
+const pages = ['market', 'forecasts', 'workstation', ...independentPages];
+
 function view() {
   const key = location.hash.slice(1);
-  return [...studies, 'forecasts', 'system', 'history', 'radar'].includes(key) ? key : 'market';
+  return [...studies, ...pages].includes(key) ? key : 'market';
 }
 
 function navigate() {
   if (state.view === 'history') HistoryDesk.close();
+  if (state.view === 'workstation') Workstation.close();
+  if (state.view === 'alerts') AlertDesk.close();
   state.view = view();
   Research.clear();
   if (state.view !== 'market') {
@@ -619,9 +624,9 @@ function navigate() {
 }
 
 function updateVisibility() {
-  const independent = ['system', 'history', 'radar'].includes(state.view);
+  const independent = independentPages.includes(state.view);
   const enabled = Boolean(state.symbol) || independent;
-  for (const key of ['market', 'forecasts', 'system', 'radar', 'history']) byId(key).hidden = !enabled || state.view !== key;
+  for (const key of pages) byId(key).hidden = !enabled || state.view !== key;
   byId('research').hidden = !enabled || !studies.includes(state.view);
   byId('ticker').hidden = !state.symbol || independent;
   byId('empty').hidden = enabled;
@@ -679,6 +684,7 @@ async function refresh(enter = false) {
     state.symbols = overview.symbols;
     state.watchlist = overview.watchlist?.symbols || [];
     state.services = overview.services;
+    AlertDesk.notice(overview.latestAlert, overview.generatedAt, state.view);
     const archive = overview.archive;
     const notices = overview.integrity?.warnings || [];
     const banner = byId('ops-notice');
@@ -691,7 +697,7 @@ async function refresh(enter = false) {
     const current = state.symbols.find((item) => item.symbol === state.symbol) || state.symbols[0];
     if (state.symbol !== (current?.symbol || '')) setSymbol(current?.symbol || '');
     updateVisibility();
-    if (!current || ['system', 'history', 'radar'].includes(state.view)) {
+    if (!current || independentPages.includes(state.view)) {
       const healthy = !issues && overview.mode !== 'offline';
       byId('mode').textContent = overview.mode === 'offline' ? '离线浏览' : healthy ? '服务正常' : '服务需检查';
       byId('status').className = `badge ${healthy ? 'up' : ''}`;
@@ -700,6 +706,7 @@ async function refresh(enter = false) {
       byId('empty-title').textContent = '等待首批行情';
       byId('empty-note').textContent = '采集器写入行情或挂载本地快照后，页面会自动更新。';
       if (state.view === 'system') renderSystem(overview);
+      if (state.view === 'alerts') await AlertDesk.open(controller.signal);
       if (state.view === 'history' && (enter || !byId('history-form'))) HistoryDesk.open(state.symbol);
       if (state.view === 'radar') {
         const radar = await request('/api/radar', controller.signal);
@@ -710,6 +717,7 @@ async function refresh(enter = false) {
     if (feed && current.quote.source !== feed.source) resetCandles();
     renderList();
     renderTicker(current);
+    if (state.view === 'workstation') return await Workstation.open(state.symbol, state.symbols, controller.signal);
     if (studies.includes(state.view)) {
       return await fetchStudy(controller);
     }
@@ -745,6 +753,7 @@ async function refresh(enter = false) {
 
 function setSymbol(symbol) {
   Research.clear();
+  if (state.view === 'workstation' && state.symbol && !symbol) Workstation.close();
   state.symbol = symbol;
   state.quote = null;
   state.detail = null;
@@ -788,6 +797,7 @@ function toggleTheme(light) {
   document.documentElement.classList.toggle('light', light);
   byId('theme').replaceChildren(icon(light ? 'moon' : 'sun'));
   chart.draw();
+  if (state.view === 'workstation') Workstation.theme?.();
 }
 
 function wireSwitch(key, callback) {

@@ -18,12 +18,14 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 import admin
+import alerts
 import archive_metrics
 import history
 import insights
 import operations
 import research
 import releases
+import workstation
 from storage import (MAX_WATCH, WIDTH, add_watch, archive_status, configured_watchlist,
                      database, frame_start, remove_watch, watchlist)
 from scorecard import accuracy, counts, plan_stats, read_ledger, settled
@@ -37,7 +39,8 @@ FRAMES = (*WIDTH, 'spot_1m', 'spot_5m')
 CHARTS = ROOT/'node_modules/lightweight-charts'
 STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates.js', 'mark.svg',
           'terminal.css', 'research.js', 'technicals.css', 'technicals.js', 'history.css',
-          'history.js', 'monitor.js', 'monitor.css', 'integrity.js'}
+          'history.js', 'monitor.js', 'monitor.css', 'integrity.js', 'workstation.js', 'workstation.css',
+          'alerts.js', 'alerts.css'}
 LOGIN_FILES = {'/login': 'login.html', '/login.css': 'login.css', '/login.js': 'login.js'}
 HOST = re.compile(r'([a-z0-9.-]{1,253}|\[::1\])(?::[0-9]{1,5})?')
 UPDATE_SOCKET = '/run/mdh-updater/control.sock'
@@ -365,6 +368,7 @@ def overview(data=DEFAULT_DATA, now=None, include_coverage=False):
                          'sizeMiB': round(database_path.stat().st_size/1048576, 2) if database_path.exists() else 0},
             'archive': archive,
             'integrity': operations.summary(db, data, now, archive, include_coverage),
+            'latestAlert': alerts.latest(db),
             'quality': insights.quality(db, now) if include_coverage else [],
             'watchlist': {'symbols': configured, 'limit': MAX_WATCH},
             'services': services,
@@ -582,7 +586,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if request.path == '/api/overview':
                 coverage_requested = parse_qs(request.query).get('coverage') == ['1']
                 return self.send_json(overview(self.data_dir, include_coverage=coverage_requested))
-            if request.path in ('/api/history', '/api/radar', '/api/research', '/api/review'):
+            if request.path in ('/api/history', '/api/radar', '/api/research', '/api/review',
+                                '/api/workstation', '/api/alerts'):
                 return self.analysis_route(request)
             if request.path == '/api/watchlist':
                 db = open_database(self.data_dir)
@@ -614,8 +619,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, 'market data not ready')
 
     def analysis_route(self, request):
-        params = parse_qs(request.query, max_num_fields=12, keep_blank_values=True, strict_parsing=True)
-        if any(len(v) != 1 or len(v[0]) > 64 for v in params.values()):
+        params = parse_qs(request.query, max_num_fields=12, keep_blank_values=True, strict_parsing=True) if request.query else {}
+        if any(len(v) != 1 or len(v[0]) > (512 if request.path == '/api/workstation' and k == 'symbols' else 64)
+               for k, v in params.items()):
             raise ValueError
         args = {k: v[0] for k, v in params.items()}
         path, now = request.path, now_ms()
@@ -639,6 +645,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         return self.send_error_json(HTTPStatus.BAD_REQUEST, message)
                 elif path == '/api/radar' and not args:
                     result = insights.radar(db, now)
+                elif path == '/api/workstation':
+                    result = workstation.query(db, self.data_dir, args, now)
+                elif path == '/api/alerts' and not args:
+                    result = alerts.status(db, now)
                 elif path == '/api/research':
                     view = args.get('view')
                     hours = args.get('hours', '24')
@@ -653,7 +663,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     db.close()
             if isinstance(result, tuple):
                 name, mime, body = result
-                if not re.fullmatch(r'[^\W_]{1,32}USDT-[a-zA-Z0-9_-]+\.(csv|parquet)', name):
+                if not re.fullmatch(r'[^\W_]{1,32}USDT-[a-zA-Z0-9_-]+\.(csv|parquet|zip)', name):
                     raise ValueError
                 return self.send_bytes(body, mime, filename=name)
             return self.send_json(result)
@@ -702,6 +712,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def post_route(self, request):
         if request.path == '/api/version':
             return self.request_update(request.query)
+        if request.path == '/api/alerts' and not request.query:
+            payload = self.payload(1024)
+            try:
+                db = database(self.data_dir/'market.sqlite3')
+                try:
+                    with db:
+                        db.execute('BEGIN IMMEDIATE')
+                        result = alerts.change(db, payload, now_ms())
+                finally:
+                    db.close()
+            except ValueError as error:
+                message = str(error) if str(error).endswith('。') else '请检查规则设置。'
+                return self.send_error_json(HTTPStatus.BAD_REQUEST, message)
+            except (OSError, sqlite3.Error):
+                return self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '提醒服务尚未就绪，请稍后重试。')
+            return self.send_json(result)
         if request.path != '/api/watchlist':
             return self.send_error_json(HTTPStatus.NOT_FOUND, 'API endpoint not found')
         payload = self.payload()

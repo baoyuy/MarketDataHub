@@ -116,6 +116,8 @@ def database(path=None, initialize=False):
         series_quality.initialize(connection)
         stream_quality.initialize(connection)
         archive_metrics.initialize_intake(connection)
+        import alerts
+        alerts.initialize(connection)
         if connection.execute("SELECT value FROM settings WHERE key='watch_seeded'").fetchone() is None:
             stamp = now_ms()
             connection.executemany('INSERT OR IGNORE INTO watch_config VALUES(?,?,?)',

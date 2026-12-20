@@ -1,0 +1,46 @@
+#workstation { min-width:0 }
+#ws-hours, #ws-modes { background:var(--panel); border:1px solid var(--line); padding:3px; border-radius:9px }
+#ws-modes button { padding-inline:16px }
+#ws-hours button { min-width:46px }
+.ws-controls, .ws-controls > div, #ws-values, .ws-foot { display:flex; align-items:center; flex-wrap:wrap; gap:6px }
+.ws-controls, .ws-foot, #ws-stamp { color:var(--muted); font-size:12px }
+.ws-controls { margin:12px 0; gap:6px 12px }
+.ws-controls > div { flex:1 1 410px }
+.ws-controls button, .ws-foot button { font-weight:550; min-height:30px; max-width:100%; white-space:normal; overflow-wrap:anywhere; padding:5px 10px }
+.ws-controls button:hover:not(:disabled), .ws-foot button:hover, .ws-controls button[aria-pressed=false] { background:var(--panel); color:var(--secondary) }
+.ws-controls button[aria-pressed=true] { background:var(--tint); color:var(--accent) }
+.ws-controls button[aria-pressed=true]::before { content:''; width:5px; height:5px; background:currentColor; border-radius:50% }
+.ws-controls button:disabled { cursor:default }
+.ws-controls button:disabled[aria-pressed=false] { opacity:.55 }
+#ws-content .panel-heading { flex-wrap:wrap; gap:8px; padding-block:15px 8px; overflow-wrap:anywhere }
+#ws-content .panel-heading h2 { font-size:15px }
+#ws-values { margin:2px var(--pad) 13px; gap:5px 18px; color:var(--muted); font-size:12px; overflow-wrap:anywhere }
+#ws-values b { font-weight:550; color:var(--text) }
+#ws-plot { position:relative; margin:0 8px; touch-action:pan-y; cursor:crosshair; user-select:none }
+#ws-plot canvas { display:block; width:100% }
+#ws-marker { position:absolute; inset:0 auto 27px 0; border-left:1px dashed var(--secondary); pointer-events:none; box-shadow:0 0 7px var(--muted) }
+#ws-book { padding:6px var(--pad) 12px; color:var(--muted); font-size:11px }
+#ws-levels { display:flex; gap:2px }
+#ws-levels span { flex:1; height:16px; margin-top:5px; background:currentColor; border-radius:2px }
+.ws-foot { justify-content:space-between; border-top:1px solid var(--rule); padding:6px var(--pad) }
+.ws-foot button { color:var(--accent) }
+.ws-foot > div { display:flex; align-items:center; flex-wrap:wrap; max-width:100% }
+.ws-foot button:disabled { cursor:default; color:var(--muted); opacity:.6 }
+#ws-range { width:clamp(110px,23vw,360px); margin-inline:7px; accent-color:var(--accent) }
+#ws-ranking { margin-top:var(--gap) }
+#ws-ranking :is(td, th) { padding:13px 14px; white-space:nowrap }
+#ws-ranking :is(td, th):first-child { position:sticky; left:0; background:var(--panel); text-align:left; border-right:1px solid var(--rule); font-weight:560 }
+#ws-ranking tr:hover td { background:var(--elevated) }
+#ws-method, #ws-notice { margin-top:14px; font-size:12px }
+#ws-method { padding:0 }
+@media (max-width:660px) {
+  #ws-modes, #ws-hours { width:100% }
+  #ws-modes button, #ws-hours button { flex:1 }
+  #ws-panes { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); order:1 }
+  #ws-panes button { padding-inline:2px }
+  #ws-pane-tools > span { flex:1 }
+  #ws-panes button[aria-pressed=true]::before { display:none }
+  #ws-values { column-gap:11px; font-size:11px }
+  #ws-plot { margin:0 3px }
+  #ws-ranking :is(td, th) { padding:10px 12px; font-size:12px }
+}

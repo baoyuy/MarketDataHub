@@ -5,6 +5,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -67,6 +68,9 @@ class HistoryTests(unittest.TestCase):
             args = dict(frame='1m', cursor=str(first['next']), until=str(first['until']))
             second = self.page(**args)
             self.assertIsNone(second['next'])
+            self.assertEqual(second['boundaryGaps'], 1436)
+            self.assertEqual(second['gaps'], 0)
+            self.assertEqual(self.page(**dict(args, cursor=str(START+60000)))['boundaryGaps'], 0)
             self.assertEqual([row['openMs'] for row in second['rows']], [NOW-60000])
             filename, mime, data = self.page(**args, format='csv')
         self.assertTrue(filename.endswith('.csv'))
@@ -96,6 +100,74 @@ class HistoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '重新查询'):
             self.page(**args)
         self.assertEqual(self.page(frame='1m', cursor=str(2**63-1))['rows'], [])
+
+    def batch(self, count='8', **params):
+        page = self.page(**params)
+        return dict(params, until=str(page['until']), snapshot=page['snapshot'], batch=count)
+
+    def test_csv_bundle_is_bounded_and_has_resume_cursor_and_gaps(self):
+        self.bars()
+        with patch.object(history, 'BAR_LIMIT', 1):
+            args = self.batch('2', frame='1m')
+            preview = self.page(**args)
+            self.assertEqual(preview['rows'], 2)
+            self.assertEqual(preview['pages'][1]['boundaryGaps'], 1)
+            self.assertEqual(preview['next'], START+120000)
+            name, mime, data = self.page(**args, digest=preview['digest'], format='csv')
+            self.assertTrue(name.endswith('-csv.zip'))
+            self.assertEqual(mime, 'application/zip')
+            with zipfile.ZipFile(io.BytesIO(data)) as volume:
+                self.assertEqual(volume.namelist(), ['01.csv', '02.csv', 'manifest.json'])
+                self.assertEqual(json.loads(volume.read('manifest.json')), dict(preview, format='csv'))
+                opens = [int(next(csv.DictReader(io.StringIO(volume.read(f).decode('utf-8-sig'))))['openMs'])
+                         for f in volume.namelist()[:-1]]
+                self.assertEqual(opens, [START, START+120000])
+            after = self.page(frame='1m', cursor=str(preview['next']), until=str(preview['until']))
+            self.assertEqual([r['openMs'] for r in after['rows']], [NOW-60000])
+            self.assertIsNone(after['next'])
+
+    def test_batch_refuses_later_page_revision_and_unsafe_bounds(self):
+        self.bars()
+        with patch.object(history, 'BAR_LIMIT', 2):
+            args = self.batch(frame='1m')
+            preview = self.page(**args)
+            export = dict(args, format='csv', digest=preview['digest'])
+            for updates in [dict(batch='0'), dict(batch='9'), dict(batch='20000000000000000000'),
+                            dict(format='json'), dict(format='xml'), dict(source='options'), dict(digest='wrong')]:
+                with self.subTest(updates=updates), self.assertRaises(ValueError):
+                    self.page(**dict(export, **updates))
+            for key in ('until', 'snapshot', 'digest', 'batch'):
+                with self.subTest(missing=key), self.assertRaises(ValueError):
+                    self.page(**{k: v for k, v in export.items() if k != key})
+            with patch.object(history, 'BUNDLE_BUDGET', 100), self.assertRaisesRegex(ValueError, '过大'):
+                self.page(**export)
+            with self.db:
+                self.db.execute("UPDATE candles SET payload=replace(payload,'0.210000','0.220000') WHERE opened=?", (NOW-60000,))
+            with self.assertRaisesRegex(ValueError, '重新查询'):
+                self.page(**export)
+            with self.assertRaisesRegex(ValueError, '重新查询'):
+                self.page(**dict(args, snapshot='stale'))
+
+    def test_candle_preview_pins_one_snapshot_until_last_page(self):
+        self.bars()
+        real = history._bars
+        revised = False
+
+        def revise(*args, **kwargs):
+            nonlocal revised
+            result = real(*args, **kwargs)
+            if not revised:
+                with self.db:
+                    self.db.execute("UPDATE candles SET payload=replace(payload,'0.210000','0.230000') WHERE opened=?", (NOW-60000,))
+                revised = True
+            return result
+
+        with patch.object(history, 'BAR_LIMIT', 2):
+            args = self.batch(frame='1m')
+            original = self.page(**args)
+            with patch.object(history, '_bars', side_effect=revise):
+                self.assertEqual(self.page(**args), original)
+            self.assertNotEqual(self.page(**args), original)
 
     @unittest.skipUnless(HAS_ARROW, 'pyarrow is installed in the container and CI')
     def test_parquet_returns_typed_closed_rows(self):
@@ -172,3 +244,54 @@ class HistoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '校验失败'):
             self.page(**args)
         self.assertEqual(self.page(**args, market='spot')['rows'], [])
+
+    @unittest.skipUnless(HAS_ARROW, 'pyarrow is installed in the container and CI')
+    def test_parquet_bundle_crosses_sparse_pages_and_detects_compaction(self):
+        self.archive('ETHUSDT')
+        self.archive()
+        self.archive('ETHUSDT')
+        self.archive()
+        with patch.object(history, 'PART_LIMIT', 1):
+            args = self.batch(source='events', kind='aggTrade')
+            preview = self.page(**args)
+            self.assertEqual([p['rows'] for p in preview['pages']], [0, 3, 0, 3])
+            self.assertIsNone(preview['next'])
+            self.assertEqual(preview['until'], 12)
+            self.archive()  # Late arrival in the same UTC partition is not part of this query.
+            export = dict(args, digest=preview['digest'], format='parquet')
+            name, mime, data = self.page(**export)
+            self.assertTrue(name.endswith('-parquet.zip'))
+            with zipfile.ZipFile(io.BytesIO(data)) as volume:
+                self.assertEqual(volume.namelist(), ['02.parquet', '04.parquet', 'manifest.json'])
+                self.assertEqual(json.loads(volume.read('manifest.json')), dict(preview, format='parquet'))
+                ids = [r['id'] for f in volume.namelist()[:-1] for r in archive.read_table(volume.read(f)).to_pylist()]
+                self.assertEqual(ids, [4,5,6,10,11,12])
+            parts = list(compaction._catalog(self.db, ''))
+            with patch.object(compaction, 'RESERVE', 0):
+                compaction._merge(self.db, self.root, parts, False)
+            with self.assertRaisesRegex(ValueError, '重新查询'):
+                self.page(**export)
+
+    @unittest.skipUnless(HAS_ARROW, 'pyarrow is installed in the container and CI')
+    def test_merge_during_catalog_seek_cannot_turn_a_partial_volume_into_complete(self):
+        for _ in range(3):
+            self.archive()
+        scans = 0
+
+        def merge_during_scan(sql):
+            nonlocal scans
+            if 'AND last_id>' not in sql:
+                return
+            scans += 1
+            # A merge moves the third page below the path returned by the
+            # preceding seek. Old files are retired before the query reads them.
+            if scans == 3:
+                compaction._merge(self.db, self.root, list(compaction._catalog(self.db, '')), False)
+
+        with patch.object(compaction, 'RESERVE', 0), patch.object(history, 'PART_LIMIT', 1):
+            args = self.batch(source='events', kind='aggTrade')
+            self.reader.set_trace_callback(merge_during_scan)
+            with self.assertRaisesRegex(ValueError, '校验失败'):
+                self.page(**args)
+            self.assertEqual(scans, 3)
+            self.assertEqual(len(list(compaction._catalog(self.db, ''))), 1)

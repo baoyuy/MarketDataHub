@@ -34,6 +34,16 @@
 #history-position { min-width: 10ch; text-align: center; color: var(--text) }
 #history .hist-buttons button { padding: 0 12px; height: 32px; background: var(--elevated); border: 1px solid var(--line); font-weight: 550 }
 #history .hist-data .note { padding-top: 0; overflow-wrap: anywhere }
+#history .hist-data .hist-gap { color: var(--down) }
+#history .hist-export {
+  display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin: 0 var(--pad) 14px; padding: 12px;
+  border: 1px solid var(--rule); border-radius: 10px; background: var(--bg); font-size: 12px; color: var(--secondary);
+}
+#history .hist-export label { display: inline-flex; align-items: center; gap: 8px }
+#history #history-limit { width: auto; height: 32px; padding: 0 6px; background: var(--panel) }
+#history-bundle { color: var(--muted); overflow-wrap: anywhere }
+#history-continue, #history-scan { color: var(--accent); font-weight: 600; min-height: 32px }
+#history-readout { overflow-wrap: anywhere }
 #history-lines button { font-size: 18px; line-height: 1 }
 #history-table { max-height: 420px; scrollbar-width: thin }
 #history-table :is(td, th) { padding: 11px var(--pad); font-size: 12px }

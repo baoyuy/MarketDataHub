@@ -7,7 +7,7 @@ from functools import lru_cache
 
 import archive
 import compaction
-from storage import DAY, MINUTE, SYMBOL, event_day, get
+from storage import CORE, DAY, MINUTE, SYMBOL, event_day, get
 
 
 STEP = 5 * MINUTE
@@ -187,7 +187,11 @@ def _depth(db, symbol, start, now, warnings):
                 continue
             bids, asks = _number(summary.get('bids')), _number(summary.get('asks'))
             if bids and asks:
-                points.append(dict(t=ts, **_pressure(bids, asks)))
+                observed = summary.get('time')
+                if type(observed) is not int or not ts <= observed < ts+(5000 if symbol in CORE else 15000):
+                    observed = None
+                if observed is None or observed <= now:
+                    points.append(dict(t=ts, sampledAt=observed, **_pressure(bids, asks)))
         ticks = db.execute('''SELECT updated,payload FROM latest WHERE symbol=? AND name GLOB 'heat20:*'
             AND updated BETWEEN ? AND ? ORDER BY updated LIMIT ?''',
                            (symbol, now-HEAT_STEP*HEAT_SLOTS, now, HEAT_SLOTS))

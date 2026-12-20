@@ -6,6 +6,9 @@
 !package.json
 !package-lock.json
 !admin.py
+!alerts.py
+!notifier.py
+!workstation.py
 !atomic_file.py
 !bridge.py
 !archive.py

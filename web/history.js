@@ -17,6 +17,7 @@ window.HistoryDesk = (() => {
   const spot = () => get('market').value === 'spot';
   let active = false, queryRequest, optionRequest, page, chart, candles, volume, bars, position, timer;
   let options = {}, previous = [], tablePage = 0, signature, selectedSymbol, defaultStart;
+  let playing = false, autoRequest, fresh, contextBars = [], scanOnly = false, batchNumber = 1;
 
   function mount() {
     const root = document.getElementById('history');
@@ -45,6 +46,7 @@ window.HistoryDesk = (() => {
           <input type="range" id="history-slider" min="1" step="1" aria-label="回放进度">
           <output id="history-position" for="history-slider"></output>
           <select id="history-speed" aria-label="回放速度"><option value="1">1×</option><option value="2">2×</option><option value="5">5×</option><option value="10">10×</option></select>
+          <button type="button" id="history-scan" hidden>跳至下个有数据批次</button>
         </div>
       </article>
       <article class="panel hist-data" id="history-results" hidden>
@@ -52,6 +54,12 @@ window.HistoryDesk = (() => {
           <div class="hist-buttons"><button id="history-csv" type="button">CSV ↓</button><button id="history-parquet" type="button">Parquet ↓</button></div>
         </div>
         <p class="note" id="history-message"></p>
+        <div class="hist-export">
+          <label>从本批起<select id="history-limit" aria-label="批量导出上限">${[1,2,4,8].map(n => `<option value="${n}">最多 ${n} 批</option>`).join('')}</select></label>
+          <div class="hist-buttons"><button id="history-batch-csv" type="button">批量 CSV ↓</button><button id="history-batch-parquet" type="button">批量 Parquet ↓</button></div>
+          <span id="history-bundle" role="status"></span>
+          <button type="button" id="history-continue" hidden>前往下一卷</button>
+        </div>
         <div class="table-wrap" id="history-table"><table><thead id="history-head"></thead><tbody id="history-body"></tbody></table></div>
         <div class="hist-pager"><div class="hist-buttons"><button id="history-prev" type="button">上一批</button><span id="history-page"></span><button id="history-next" type="button">下一批</button></div>
           <div class="hist-buttons" id="history-lines"><button id="history-back" type="button" aria-label="明细上一页">‹</button><span id="history-count"></span><button id="history-forward" type="button" aria-label="明细下一页">›</button></div>
@@ -71,14 +79,18 @@ window.HistoryDesk = (() => {
         choices();
       }
     });
-    get('play').onclick = () => timer ? stop() : play();
-    get('slider').oninput = () => { stop(); seek(Number(get('slider').value)); };
-    get('speed').onchange = () => { if (timer) { stop(); play(); } };
-    get('prev').onclick = () => load(previous.at(-1), previous.slice(0, -1), page.until);
-    get('next').onclick = () => load(page.next, [...previous, page.cursor], page.until);
+    get('limit').value = '8';
+    get('play').onclick = () => playing ? stop() : play();
+    get('scan').onclick = () => play(true);
+    get('slider').oninput = () => { stop(); fresh = false; seek(Number(get('slider').value)); };
+    get('prev').onclick = () => load(previous.at(-1), previous.slice(0, -1), page.until, batchNumber-1);
+    get('next').onclick = () => load(page.next, trail([page.cursor]), page.until, batchNumber+1);
     get('back').onclick = () => { tablePage--; table(); };
     get('forward').onclick = () => { tablePage++; table(); };
-    for (const format of ['csv', 'parquet']) get(format).onclick = () => download(format);
+    for (const format of ['csv', 'parquet']) {
+      get(format).onclick = () => download(format);
+      get('batch-'+format).onclick = () => download(format, true);
+    }
     document.addEventListener('visibilitychange', () => { if (document.hidden && active) stop(); });
     new MutationObserver(() => { if (active && chart) draw(); }).observe(document.documentElement, {
       attributes: true, attributeFilter: ['class']
@@ -101,8 +113,8 @@ window.HistoryDesk = (() => {
     get('frame').value = frames.includes(old) ? old : '5m';
     kinds();
     get('help').textContent = raw()
-      ? '按 UTC 事件日读取已归档分片 · 按入库序号升序 · 每批最多 512 条，扫描上限 96 片 / 24 MiB · 可继续翻批'
-      : '按 UTC 开盘日查询，含首尾日期 · 最长 366 天，每批 2,048 根 · 可输入已移除的交易对 · 回放 1× 为每秒一根';
+      ? '按 UTC 事件日、入库序号升序 · 每批最多 512 条，扫描上限 96 片 / 24 MiB · 播放自动跳过空批，1× 每秒一条'
+      : '按 UTC 开盘日查询，含首尾日期 · 最长 366 天，每批 2,048 根 · 支持已移除交易对 · 播放自动续批，1× 每秒一根';
   }
 
   function kinds() {
@@ -129,15 +141,21 @@ window.HistoryDesk = (() => {
   }
 
   function stop() {
-    clearInterval(timer);
-    timer = null;
-    get('play').textContent = position === bars?.length ? '重播' : '播放';
+    clearTimeout(timer);
+    autoRequest?.abort();
+    autoRequest = null;
+    playing = scanOnly = false;
+    get('play').textContent = page && position && position === page.rows.length && page.next == null ? '重播' : '播放';
+    get('scan').disabled = false;
   }
 
   function reset() {
     queryRequest?.abort();
     queryRequest = page = bars = null;
     stop();
+    contextBars = [];
+    previous = [];
+    get('continue').onclick = null;
     chart?.remove();
     chart = null;
     get('query').disabled = false;
@@ -168,7 +186,20 @@ window.HistoryDesk = (() => {
     return response;
   }
 
-  async function load(cursor = 0, before = [], until = null) {
+  const trail = cursors => previous.concat(cursors).slice(-512);
+
+  function accept(data, args, before, number, resume) {
+    contextBars = resume && bars && !data.boundaryGaps ? contextBars.concat(bars).slice(-120) : [];
+    previous = before;
+    batchNumber = number;
+    page = data;
+    signature = args;
+    fresh = !resume;
+    status('');
+    render(resume);
+  }
+
+  async function load(cursor = 0, before = [], until = null, number = 1) {
     reset();
     const request = queryRequest = new AbortController();
     const args = params();
@@ -179,16 +210,7 @@ window.HistoryDesk = (() => {
     try {
       const data = await (await fetchPage(args, request.signal)).json();
       if (request.signal.aborted) return;
-      previous = before;
-      page = data;
-      signature = args;
-      // Keep the displayed upper bound even if compaction combines small files
-      // and more events fit in a read budget by the time the user exports.
-      const last = page.rows.at(-1);
-      signature.set('until', last ? last.id ?? last.openMs + 1 : page.until);
-      signature.set('snapshot', page.snapshot);
-      status('');
-      render();
+      accept(data, args, before, number, false);
     } catch (error) {
       if (!request.signal.aborted) status(error.message);
     } finally {
@@ -199,67 +221,119 @@ window.HistoryDesk = (() => {
     }
   }
 
-  async function download(format) {
+  function busy(locked) {
+    const count = page.rows.length;
+    get('csv').disabled = get('parquet').disabled = locked || !count;
+    get('batch-csv').disabled = get('batch-parquet').disabled = locked || (!count && page.next == null);
+    get('limit').disabled = get('scan').disabled = locked;
+    get('play').disabled = locked || (count < 2 && page.next == null);
+    get('slider').disabled = locked || count < 2;
+  }
+
+  function bundleNote() {
+    get('continue').hidden = true;
+    get('continue').onclick = null;
+    get('bundle').textContent = 'ZIP 分卷 · 附快照清单与续传位置 · 上限 24 MiB';
+  }
+
+  async function download(format, batch = false) {
+    stop();
     const args = new URLSearchParams(signature);
     const request = queryRequest = new AbortController();
-    args.set('format', format);
-    get('csv').disabled = get('parquet').disabled = true;
+    const last = page.rows.at(-1);
+    // Single-page downloads are clipped to what was shown. A bundle may
+    // include later pages, but never events beyond the initial high watermark.
+    args.set('until', batch ? page.until : last.id ?? last.openMs + 1);
+    args.set('snapshot', page.snapshot);
+    busy(true);
     status('');
     try {
+      let preview;
+      if (batch) {
+        bundleNote();
+        get('bundle').textContent = '正在核对批次和续传位置…';
+        args.set('batch', get('limit').value);
+        preview = await (await fetchPage(args, request.signal)).json();
+        if (request.signal.aborted) return;
+        args.set('digest', preview.digest);
+        get('bundle').textContent = `正在生成 ${preview.pages.length} 批 · ${preview.rows} 条…`;
+      }
+      args.set('format', format);
       const response = await fetchPage(args, request.signal);
       const blob = await response.blob();
       if (request.signal.aborted) return;
       const link = element('a');
       link.href = URL.createObjectURL(blob);
-      link.download = `${page.symbol}-${page.market}-${(page.kind || page.frame).replace(':', '_')}-${page.start}-${page.cursor}.${format}`;
+      const ext = batch ? `-${format}.zip` : `.${format}`;
+      link.download = `${page.symbol}-${page.market}-${(page.kind || page.frame).replaceAll(':', '_')}-${page.start}-${page.cursor}${ext}`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      if (batch) {
+        const more = preview.next != null;
+        get('bundle').textContent = `本卷 ${preview.pages.length} 批 · ${preview.rows} 条 · ${more ? '还有后续' : '已到查询末尾'}`;
+        get('continue').hidden = !more;
+        if (more) get('continue').onclick = () => load(preview.next, trail(preview.pages.map(p => p.cursor)),
+          preview.until, batchNumber+preview.pages.length);
+      }
     } catch (error) {
-      if (!request.signal.aborted) status(error.message);
+      if (!request.signal.aborted) {
+        if (batch) bundleNote();
+        status(error.message);
+      }
     } finally {
       if (queryRequest === request) {
         queryRequest = null;
-        get('csv').disabled = get('parquet').disabled = false;
+        busy(false);
       }
     }
   }
 
-  function render() {
+  function render(resume) {
     const count = page.rows.length;
     tablePage = 0;
     get('results').hidden = false;
-    get('csv').disabled = get('parquet').disabled = !count;
+    busy(false);
+    bundleNote();
     get('prev').disabled = !previous.length;
     get('next').disabled = page.next == null;
-    get('page').textContent = `第 ${previous.length+1} 批`;
+    get('page').textContent = `第 ${batchNumber} 批`;
     get('title').textContent = raw() ? '归档事件' : '已收盘明细';
     const title = `${page.symbol} · ${spot() ? '现货' : '永续'} · ${page.frame || labels[page.kind] || page.kind}`;
-    get('scope').textContent = title;
     const note = !count ? (page.next != null ? '本批无匹配记录，请继续查看下一批。' : '本批无匹配记录。')
-      : `${count.toLocaleString()} 条 · 导出本批全部记录（毫秒时间戳）${page.gaps ? ` · 本批内部缺 ${page.gaps} 根 K 线` : ''}`;
-    get('message').textContent = `${title} · 明细为北京时间 · ${note}`;
+      : `${count.toLocaleString()} 条 · 单批下载含本批全部记录（毫秒时间戳）${page.gaps ? ` · 本批内部缺 ${page.gaps} 根 K 线` : ''}`;
+    const boundary = page.boundaryGaps ? ` · 跨批缺 ${page.boundaryGaps} 根 K 线` : '';
+    get('message').textContent = `${title} · 明细为北京时间 · ${note}${boundary}`;
+    get('message').classList.toggle('hist-gap', Boolean(page.gaps || page.boundaryGaps));
+    get('scope').textContent = `${title} · 第 ${batchNumber} 批${boundary}`;
     get('lines').hidden = get('table').hidden = !count;
     const head = element('tr');
     const headers = raw() ? ['事件时间', '序号', '来源', '接收时间', '原始 JSON']
       : ['开盘时间', '开', '高', '低', '收', '涨跌', '成交量', '成交额 (USDT)', '成交笔数', '主动买入量', '主动买入额 (USDT)'];
     head.append(...headers.map((label) => element('th', label)));
     get('head').replaceChildren(head);
-    if (!count) return;
-    if (raw()) return table();
+    get('replay').hidden = !count && page.next == null;
+    get('chart').hidden = raw();
+    get('scan').hidden = !raw() || count > 0 || page.next == null;
+    get('scan').disabled = playing;
+    get('slider').max = Math.max(1, count);
+    position = resume && count ? 1 : count;
+    if (!count) {
+      get('readout').textContent = '本批没有匹配的事件';
+      get('position').textContent = '0 / 0';
+      get('body').replaceChildren();
+      return;
+    }
+    if (raw()) return seek(position, true);
     bars = page.rows.map((row) => ({ time: row.openMs/1000, open: Number(row.open), high: Number(row.high),
       low: Number(row.low), close: Number(row.close), volume: Number(row.volume) }));
-    position = bars.length;
-    get('replay').hidden = false;
-    get('slider').max = bars.length;
-    get('play').disabled = get('slider').disabled = bars.length === 1;
     draw();
   }
 
   function table() {
     const size = 40;
-    const count = raw() ? page.rows.length : position;
+    const count = position;
     const from = tablePage * size;
-    const rows = raw() ? page.rows.slice(from, from+size)
+    const rows = raw() ? page.rows.slice(from, Math.min(count, from+size))
       : page.rows.slice(Math.max(0, count-from-size), count-from).reverse();
     get('back').disabled = !from;
     get('forward').disabled = from+size >= count;
@@ -318,32 +392,84 @@ window.HistoryDesk = (() => {
     const advance = !reset && index === position+1;
     position = index;
     const bar = page.rows[index-1];
+    get('slider').value = index;
+    get('position').textContent = `${index} / ${page.rows.length}`;
+    if (raw()) {
+      get('readout').replaceChildren(element('time', eventTime(bar.event_time)+' UTC+8'),
+        element('b', `#${bar.id}`), element('span', bar.source), element('span', `接收 ${eventTime(bar.received)}`));
+      tablePage = fresh ? 0 : Math.floor((index-1)/40);
+      table();
+      return;
+    }
     const shown = bars[index-1];
     const point = (row) => ({ time: row.time, value: row.volume });
     if (advance) {
       candles.update(shown);
       volume.update(point(shown));
     } else {
-      const visible = bars.slice(0, index);
+      const visible = contextBars.concat(bars.slice(0, index));
       candles.setData(visible);
       volume.setData(visible.map(point));
     }
     const windowSize = Math.max(22, Math.min(120, Math.floor(get('chart').clientWidth/9)));
-    chart.timeScale().setVisibleLogicalRange({from: index-windowSize, to: index+2});
-    get('slider').value = index;
-    get('position').textContent = `${index} / ${bars.length}`;
+    const last = contextBars.length + index;
+    chart.timeScale().setVisibleLogicalRange({from: last-windowSize, to: last+2});
     const change = (bar.close/bar.open-1)*100;
     get('readout').replaceChildren(element('time', timeText(bar.openMs, true)+' UTC+8'), element('b', bar.close, side(change)),
       element('span', percent(change), side(change)), element('span', `成交额 ${compact(bar.quoteVolume)} USDT`));
     tablePage = 0;
     table();
-    if (!timer || index === bars.length) stop();
   }
 
-  function play() {
-    if (position === bars.length) seek(1);
+  function schedule() {
+    if (!playing) return;
+    if (position >= page.rows.length && page.next == null) return stop();
+    timer = setTimeout(advance, page.rows.length ? 1000/Number(get('speed').value) : 200);
+  }
+
+  async function advance() {
+    if (!playing) return;
+    if (position < page.rows.length) {
+      seek(position+1);
+      return schedule();
+    }
+    const args = new URLSearchParams(signature);
+    args.set('cursor', page.next);
+    args.set('until', page.until);
+    const control = autoRequest = new AbortController();
+    try {
+      const data = await (await fetchPage(args, control.signal)).json();
+      if (control.signal.aborted) return;
+      if (data.cursor !== page.next || data.cursor <= page.cursor || data.until !== page.until) {
+        throw new Error('回放位置不一致，已暂停，请重新查询。');
+      }
+      // Keep a bounded chart tail for a seamless boundary. Do not stitch
+      // across a missing interval, or show a future bar while switching.
+      const found = scanOnly && data.rows.length;
+      accept(data, args, trail([page.cursor]), batchNumber+1, !found);
+      if (found) return stop();
+      schedule();
+    } catch (error) {
+      if (!control.signal.aborted) {
+        stop();
+        status(`回放暂停：${error.message}`);
+      }
+    } finally {
+      if (autoRequest === control) autoRequest = null;
+    }
+  }
+
+  function play(scan = false) {
+    if (playing || queryRequest) return;
+    playing = true;
+    scanOnly = scan;
+    status('');
+    get('scan').disabled = true;
     get('play').textContent = '暂停';
-    timer = setInterval(() => seek(position+1), 1000/Number(get('speed').value));
+    const restart = (fresh || page.next == null) && position && position === page.rows.length;
+    fresh = false;
+    if (restart) seek(1);
+    schedule();
   }
 
   function close() {

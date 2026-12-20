@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+import alerts
 import archive
 import backup
 import operations
@@ -143,12 +144,16 @@ def stream_event(db, event, now):
             validate_bars([bar], WIDTH[unit], bar[6]+1)
             put(db, symbol, kind, timestamp, bar)
     elif plain == 'aggTrade':
+        if inserted:
+            alerts.trade(db, symbol, market, row, received)
         if not stream_quality.trade(db, symbol, kind, row.get('a'), row['T']):
             return
         put(db, symbol, kind, row['T'], dict(time=row['T'], id=row.get('a'), price=row['p'], quantity=row['q'],
                                              maker=bool(row.get('m')), firstId=row.get('f'), lastId=row.get('l')))
     elif plain == 'forceOrder':
         order = row['o']
+        if inserted and market == 'futures':
+            alerts.liquidation(db, symbol, row, received)
         put(db, symbol, 'liquidation', timestamp, dict(time=order.get('T', timestamp), side=order.get('S'),
             orderType=order.get('o'), timeInForce=order.get('f'), quantity=order.get('q'), price=order.get('p'),
             averagePrice=order.get('ap'), status=order.get('X'), filledQuantity=order.get('z')))
@@ -466,6 +471,7 @@ def serve():
     compact_thread.start()
     threading.Thread(target=operations.run, args=(STOP,), daemon=True, name='integrity').start()
     threading.Thread(target=backup.run, args=(STOP,), daemon=True, name='backup').start()
+    threading.Thread(target=alerts.run, args=(STOP,), daemon=True, name='alerts').start()
     next_run, active, failures, waiting = {}, {}, {}, set()
     previous = ()
     with ThreadPoolExecutor(max_workers=6) as workers:

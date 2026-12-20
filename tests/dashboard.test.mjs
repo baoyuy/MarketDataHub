@@ -821,6 +821,143 @@ db.close()
   assert.ok(!payload.symbols.some((item) => item.symbol === 'ADAUSDT'));
 });
 
+async function fitDesk(page, selector) {
+  for (const width of [1441, 1221, 981, 811, 566, 360, 320]) {
+    await page.setViewportSize({ width, height: 840 });
+    const overflows = await page.evaluate(s => ['html', 'header', 'nav', 'main', s].filter(k => {
+      const node = document.querySelector(k);
+      return node.scrollWidth > node.clientWidth + 1;
+    }), selector);
+    assert.deepEqual(overflows, [], `${selector} overflow at ${width}`);
+  }
+}
+
+test('workstation: linked panes, keyboard, persistent preferences and cross-coin mode', {timeout:25000}, async context => {
+  const {page, url, directory} = await dashboard(context);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await seedResearch(directory);
+  await seed(directory, 'ETHUSDT', 5000);
+  await page.goto(`${url}/#workstation`);
+  await page.locator('#workstation[data-ready=chart]').waitFor();
+  await page.locator('#ws-all').click();
+  const windowRequest = page.waitForResponse(r => r.url().includes('/api/workstation?') && r.url().includes('hours=1'));
+  await page.locator('#ws-hours [data-hours="1"]').click();
+  assert.equal((await windowRequest).status(), 200);
+  await page.locator('#workstation[data-ready=chart]').waitFor();
+  await page.locator('#ws-plot').press('ArrowLeft');
+  assert.match(await page.locator('#ws-stamp').textContent(), /定位/);
+  assert.equal(await page.locator('#ws-panes [aria-pressed=true]').count(), 8);
+  await page.locator('#ws-panes [data-pane=oi]').click();
+  await page.reload();
+  await page.locator('#workstation[data-ready=chart]').waitFor();
+  assert.equal(await page.locator('#ws-panes [data-pane=oi]').getAttribute('aria-pressed'), 'false');
+  await page.locator('#theme').click();
+  await fitDesk(page, '#workstation');
+  await page.locator('#ws-modes [data-mode=compare]').click();
+  await page.locator('#workstation[data-ready=compare]').waitFor();
+  assert.equal(await page.locator('#ws-ranking tbody tr').count(), 2);
+  await fitDesk(page, '#workstation');
+  await page.locator('nav a[href="#market"]').click();
+  await page.locator('#market').waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('alerts: administrator creates, edits and pauses a rule, receives a live hit and keeps history after removal',
+  {timeout:30000}, async context => {
+    const {page, url, directory} = await dashboard(context);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await seedResearch(directory);
+    const guest = await request.newContext({baseURL:url, extraHTTPHeaders:{Origin:url}});
+    context.after(() => guest.dispose());
+    for (const route of ['/api/alerts', '/api/workstation?symbol=BTCUSDT']) assert.equal((await guest.get(route)).status(),401);
+    assert.equal((await guest.post('/api/alerts',{data:{}})).status(),401);
+    assert.equal((await page.request.post(`${url}/api/alerts`, {data:{action:'save'}})).status(),403);
+    assert.equal((await page.request.get(`${url}/api/alerts?extra=1`)).status(),400);
+    const settings = await page.request.get(`${url}/api/alerts`);
+    assert.equal(settings.status(), 200);
+    assert.ok((await settings.json()).watch.includes('BTCUSDT'));
+    await page.goto(`${url}/#alerts`);
+    await page.locator('#alert-symbol').selectOption('BTCUSDT');
+    await page.locator('#alert-kind').selectOption('trade');
+    await page.locator('#alert-threshold').fill('500000');
+    await page.locator('#alert-save').click();
+    const rules = page.locator('#alert-rules');
+    await rules.getByText('编辑').click();
+    await page.locator('#alert-cooldown').fill('5');
+    await page.locator('#alert-save').click();
+    await rules.getByText('5 分钟').waitFor();
+    await rules.getByText('暂停',{exact:true}).click();
+    await rules.getByText('启用',{exact:true}).click();
+    await rules.getByText('已启用').waitFor();
+    await page.locator('nav a[href="#market"]').click();
+    await page.locator('#market').waitFor();
+    await execFileAsync('python3', ['-B','-c', `
+from pathlib import Path
+import alerts, collector, storage, sys
+db = storage.database(Path(sys.argv[1])/'market.sqlite3')
+now = storage.now_ms()
+with db:
+    row = dict(a=99,E=now,T=now,s='BTCUSDT',m=False,p='100000',q='6')
+    collector.stream_event(db,dict(symbol='BTCUSDT',kind='aggTrade',data=row),now)
+alerts.evaluate(db,now)
+db.close()`,directory]);
+    await page.locator('#refresh').click();
+    await page.locator('#market-notice').click();
+    await page.locator('#alert-feed tbody tr').first().waitFor();
+    assert.match(await page.locator('#alert-feed').textContent(),/600,000/);
+    await fitDesk(page, '#alerts');
+    await page.locator('#alert-tabs [data-tab=trades]').click();
+    assert.match(await page.locator('#alert-feed').textContent(),/主动买入/);
+    page.once('dialog', dialog => dialog.accept());
+    await rules.getByText('删除').click();
+    await rules.locator('.placeholder').waitFor();
+    await page.reload();
+    await page.locator('#alert-feed tbody tr').first().waitFor();
+    assert.equal(await rules.locator('tr').count(), 0);
+    assert.deepEqual(errors, []);
+  });
+
+test('history: continue across a candle gap and download both batches as a checked ZIP', {timeout:25000}, async context => {
+  const {page, url, directory} = await dashboard(context);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await execFileAsync('python3', ['-B','-c', `
+import storage, sys
+from pathlib import Path
+db = storage.database(Path(sys.argv[1])/'market.sqlite3',initialize=True)
+with db:
+    for i in range(2065):
+        if i == 2048: continue
+        t = 1735689600000 + 60000*i
+        bar = [t,'100.2','103','98','100.5','7.2',t+59999,'720',16,'4','400','0']
+        db.execute('INSERT INTO candles VALUES(?,?,?,?)',('ADAUSDT','1m',t,storage.encode(bar)))
+db.close()`, directory]);
+  await page.goto(`${url}/#history`);
+  await page.locator('#history-symbol').fill('ADAUSDT');
+  await page.locator('#history-frame').selectOption('1m');
+  await page.locator('#history-start').fill('2025-01-01');
+  await page.locator('#history-end').fill('2025-01-02');
+  await page.locator('#history-query').click();
+  await page.locator('#history-position').getByText('2048 / 2048').waitFor();
+  const [zip] = await Promise.all([page.waitForEvent('download'), page.locator('#history-batch-csv').click()]);
+  assert.match(zip.suggestedFilename(), /\.zip$/);
+  assert.equal(await zip.failure(), null);
+  await execFileAsync('python3',['-B','-c',`
+import json, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    doc = json.loads(z.read('manifest.json'))
+    assert doc['rows']==2064 and doc['next'] is None and len(doc['pages'])==2
+    assert doc['pages'][1]['boundaryGaps']==1 and len(z.read('02.csv').splitlines())==17`, await zip.path()]);
+  await page.locator('#history-slider').fill('2047');
+  await page.locator('#history-speed').selectOption('10');
+  await page.locator('#history-play').click();
+  await page.locator('#history-page').getByText('第 2 批').waitFor();
+  assert.match(await page.locator('#history-message').textContent(),/跨批缺 1 根/);
+  assert.deepEqual(errors, []);
+});
+
 test('history: authenticated replay, cursor controls and daily exports for a removed pair', { timeout: 30000 }, async (context) => {
   const { page, url, directory } = await dashboard(context);
   const errors = [];
