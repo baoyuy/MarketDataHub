@@ -25,7 +25,7 @@ window.AlertDesk = (() => {
     if (!node.hidden) {
       const title = event.symbol === '*' ? '系统' : event.symbol;
       node.replaceChildren(icon('bell'), element('strong', title), element('span', event.detail),
-        element('time', timeText(event.t).slice(-8)), icon('arrow'));
+        element('time', `实时提醒 · ${timeText(event.t)}`), icon('arrow'));
     }
   }
 

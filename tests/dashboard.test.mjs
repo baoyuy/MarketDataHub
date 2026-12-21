@@ -162,6 +162,146 @@ test('research API: administrator-only, strict queries and real market/ledger da
   assert.equal((await read(review+'4h')).points.at(-1).accuracy, 100);
 });
 
+test('terminal API: login, strict clock, compressed analytical grid and no future tape', {timeout:20000}, async context => {
+  const {api,url,directory} = await service(context);
+  const guest = await request.newContext({baseURL:url});
+  context.after(() => guest.dispose());
+  await seedResearch(directory);
+  for (const endpoint of ['lens','tape']) {
+    const route = `/api/${endpoint}?symbol=CLOUSDT`;
+    assert.equal((await guest.get(route)).status(),401);
+    for (const suffix of ['&at=','&at=9999999999999','&unknown=x','&symbol=BTCUSDT','&at=1&at=2']) {
+      assert.equal((await api.get(route+suffix)).status(),400,route+suffix);
+    }
+  }
+  const response = await api.get('/api/lens?symbol=CLOUSDT',{headers:{'Accept-Encoding':'gzip'}});
+  assert.equal(response.status(),200);
+  assert.equal(response.headers()['content-encoding'],'gzip');
+  const data = await response.json();
+  assert.equal(data.timeline.points.length,288);
+  const end = data.funding.end;
+  const at = end-300000;
+  const historical = await (await api.get(`/api/lens?symbol=CLOUSDT&at=${at}`)).json();
+  assert.equal(historical.historical,true);
+  assert.equal(historical.timeline.points.at(-1).t,at);
+  assert.equal(historical.timeline.points.at(-1).net,400);
+  assert.equal(historical.oi.value,1199);
+  assert.equal(historical.funding.paidPct,null);
+  assert.deepEqual(historical.timeline.rates,[]);
+  const tape = await (await api.get(`/api/tape?symbol=CLOUSDT&at=${at}`)).json();
+  assert.equal(tape.depth,null);
+  assert.equal(tape.at,at);
+  const path = '/api/symbols/CLOUSDT/candles?frame=5m';
+  assert.equal((await api.get(`${path}&at=${at}&at=${at}`)).status(),400);
+  assert.equal((await api.get(`${path}&at=${at+1}`)).status(),400);
+  const bars = await (await api.get(`${path}&at=${at}`)).json();
+  assert.equal(bars.live,null);
+  assert.equal(bars.candles.at(-1).closeMs+1,at);
+});
+
+test('terminal: all panels follow the cursor, escape, a stale reply, symbol switch and mobile layout',
+  {timeout:30000},async context => {
+    const {page,url,directory} = await dashboard(context);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await seed(directory,'BTCUSDT',10000);
+    await seed(directory,'ETHUSDT',1500);
+    await page.goto(url);
+    await page.locator('#terminal-analysis[data-ready]').waitFor();
+    assert.equal(await page.locator('#metric-grid .metric-card').count(),9);
+    assert.equal(await page.locator('#indicator-table tbody tr').count(),5);
+    const plot = page.locator('#chart');
+    await plot.hover({position:{x:220,y:120}});
+    await page.locator('#market[data-cursor=hover]').waitFor();
+    await page.locator('#past-quotes').waitFor();
+    await page.locator('#terminal-analysis[data-ready]').waitFor();
+    const at = await page.locator('#terminal-analysis').getAttribute('data-ready');
+    assert.ok(Number(at)<Date.UTC(2025,0,2));
+    await page.mouse.down(); await page.mouse.up();
+    await page.locator('#market[data-cursor=pinned]').waitFor();
+    await page.mouse.move(5,5);
+    assert.ok(await page.locator('.forecast-panel').isHidden());
+    assert.ok(await page.locator('#latest-quotes').isHidden());
+    assert.equal(await page.locator('#book .level').count(),0);
+    await page.locator('[data-side=bids]').click();
+    assert.equal(await page.locator('#book .level').count(),0);
+    await page.locator('[data-span="24"]').click();
+    assert.equal(await page.locator('#terminal-analysis').getAttribute('data-ready'),at);
+    await plot.press('ArrowLeft');
+    await page.locator(`#terminal-analysis[data-ready="${Number(at)-900000}"]`).waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#latest-quotes').waitFor();
+    assert.equal(await page.locator('#price').textContent(),'10,000.00');
+    assert.equal(await page.locator('#book .level').count(),1);
+    let unblock;
+    const gate = new Promise(resolve => {unblock = resolve;});
+    const late = page.waitForRequest(r => r.url().includes('/api/lens?symbol=BTCUSDT&at='));
+    await page.route('**/api/lens?symbol=BTCUSDT&at=*',async route => {
+      const prior = await route.fetch();
+      await gate;
+      await route.fulfill({response:prior}).catch(() => {});
+    });
+    await plot.press('ArrowLeft');
+    await late;
+    await page.locator('#symbols [data-symbol="ETHUSDT"]').click();
+    await page.locator('#analysis-pair').getByText('ETHUSDT').waitFor();
+    unblock();
+    await page.locator('#terminal-analysis[data-ready]').waitFor();
+    assert.equal(await page.locator('#price').textContent(),'1,500.00');
+    assert.equal(await page.locator('#market').getAttribute('data-cursor'),'latest');
+    for (const width of [1440,1280,1121,1024,768,390,320]) {
+      await page.setViewportSize({width,height:840});
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),`${width} overflow`);
+    }
+    await page.locator('#desk-compare').click();
+    await page.locator('#workstation[data-ready=compare]').waitFor();
+    assert.deepEqual(errors,[]);
+  });
+
+test('terminal: real database, aligned analytical rulers, historical deep link, failed refresh and resume',
+  {timeout:30000},async context => {
+    const {page,url,directory} = await dashboard(context);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await seedResearch(directory);
+    await page.goto(url);
+    await page.locator('#terminal-analysis[data-ready]').waitFor();
+    assert.equal(await page.locator('#index-price').textContent(),'100.00');
+    assert.match(await page.locator('#due').textContent(),/^\d\d:\d\d:\d\d$/);
+    await page.locator('[data-span="1"]').click();
+    await page.locator('#metric-grid .metric-plot').first().hover();
+    assert.equal(await page.locator('#metric-grid .metric-ruler:visible').count(),9);
+    assert.match(await page.locator('#metric-grid .metric-legend').first().textContent(),/\+400/);
+    const stamp = await page.evaluate(async () => (await (await fetch('/api/lens?symbol=CLOUSDT')).json()).funding.end);
+    const date = t => new Date(t).toISOString().slice(0,10);
+    await page.locator('nav a[href="#history"]').click();
+    await page.locator('#history-frame').selectOption('5m');
+    await page.locator('#history-start').fill(date(stamp-86400000));
+    await page.locator('#history-end').fill(date(stamp));
+    await page.locator('#history-query').click();
+    await page.locator('#history-position').getByText('24 / 24').waitFor();
+    await page.locator('#history-slider').fill('12');
+    await page.locator('#history-terminal').click();
+    const at = stamp-3600000;
+    await page.locator(`#terminal-analysis[data-ready="${at}"]`).waitFor();
+    assert.equal(await page.locator('#market').getAttribute('data-cursor'),'pinned');
+    assert.equal(await page.locator('#candle-status').textContent(),'历史回放');
+    assert.ok(await page.locator('#latest-quotes').isHidden());
+    assert.equal(await page.locator('#metric-grid .metric-legend b').nth(2).textContent(),'1.19K');
+    await page.locator('#desk-resume').click();
+    await page.locator('#market[data-cursor=latest]').waitFor();
+    await page.locator('#terminal-analysis[data-ready]').waitFor();
+    await page.locator('#chart').press('ArrowLeft');
+    await page.locator('#market[data-cursor=pinned]').waitFor();
+    await page.route('**/api/overview',route => route.fulfill({status:503,json:{error:'offline'}}));
+    await page.locator('#refresh').click();
+    await page.locator('#error').getByText(/数据未更新/).waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#mode').textContent(),'刷新失败');
+    assert.ok(await page.locator('#error').isVisible());
+    assert.deepEqual(errors,[]);
+  });
+
 test('research desk: six live views, time windows, narrow layout and forecast review', { timeout: 30000 }, async (context) => {
   const { page, url, directory } = await dashboard(context);
   const errors = [];

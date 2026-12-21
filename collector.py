@@ -143,6 +143,7 @@ def stream_event(db, event, now, timings=None, metrics=None):
     elif plain == 'ticker':
         close = row.get('C', timestamp)
         put(db, symbol, prefix+'ticker', close, dict(symbol=symbol, closeTime=close, lastPrice=row['c'],
+            openPrice=row.get('o'), volume=row.get('v'),
             highPrice=row['h'], lowPrice=row['l'], quoteVolume=row['q'], priceChangePercent=row['P']))
     elif plain == 'markPrice':
         put(db, symbol, 'mark', timestamp, dict(symbol=symbol, time=timestamp, markPrice=row['p'],

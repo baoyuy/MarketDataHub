@@ -1,5 +1,26 @@
 'use strict';
 
+// Use actual quote turnover, never the bar's closing or typical price as a
+// substitute. Older snapshots may carry volume without quote turnover.
+function quoteAmount(value) {
+  if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function rollingVWAP(bars, current, period) {
+  if (current.count < period) return null;
+  let turnover = 0, quantity = 0;
+  for (let i = 0; i < period; i++) {
+    const { volume, quoteVolume } = i ? bars[bars.length - i] : current;
+    if (quoteVolume === null || !Number.isFinite(volume) || volume < 0 || (volume === 0) !== (quoteVolume === 0)) return null;
+    turnover += quoteVolume;
+    quantity += volume;
+  }
+  const vwap = turnover / quantity;
+  return Number.isFinite(vwap) && vwap > 0 ? vwap : null;
+}
+
 // Treat every input bar (including the live bar) as a potential revision. Reuse
 // only the unchanged prefix; never feed two revisions of the same bar into EMA.
 function calculateStudies(rows, previous = [], start = 0) {
@@ -7,6 +28,7 @@ function calculateStudies(rows, previous = [], start = 0) {
   for (let index = start; index < rows.length; index++) {
     const row = rows[index];
     const open = Number(row.open), close = Number(row.close), volume = Number(row.volume);
+    const quoteVolume = quoteAmount(row.quoteVolume);
     const high = Number(row.high), low = Number(row.low);
     const before = bars[index - 1];
     // A missing interval cannot be silently counted as one price change.
@@ -20,6 +42,7 @@ function calculateStudies(rows, previous = [], start = 0) {
     }
 
     const middle = mean(20);
+    const vwap = rollingVWAP(bars, { count, volume, quoteVolume }, 20);
     let upper = null, lower = null;
     if (middle !== null) {
       // Population deviation. Center first to preserve small changes at large prices.
@@ -50,7 +73,8 @@ function calculateStudies(rows, previous = [], start = 0) {
     state.signal = ema('signal', 9, dif);
     const movement = state.gain + state.loss;
     bars.push({
-      time: row.openMs / 1000, closeMs: row.closeMs, open, high, low, close, volume, count, state,
+      time: row.openMs / 1000, openMs: row.openMs, closeMs: row.closeMs, open, high, low, close,
+      volume, quoteVolume, vwap, count, state,
       ma7: mean(7), ma25: mean(25), ma99: mean(99), vol5: mean(5, 'volume'), vol10: mean(10, 'volume'),
       upper, middle, lower, ema9: count >= 9 ? state.ema9 : null, ema21: count >= 21 ? state.ema21 : null,
       dif: count >= 26 ? dif : null, signal: count >= 34 ? state.signal : null,

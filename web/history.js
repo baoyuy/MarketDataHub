@@ -46,6 +46,7 @@ window.HistoryDesk = (() => {
           <input type="range" id="history-slider" min="1" step="1" aria-label="回放进度">
           <output id="history-position" for="history-slider"></output>
           <select id="history-speed" aria-label="回放速度"><option value="1">1×</option><option value="2">2×</option><option value="5">5×</option><option value="10">10×</option></select>
+          <button type="button" id="history-terminal" hidden>在终端查看</button>
           <button type="button" id="history-scan" hidden>跳至下个有数据批次</button>
         </div>
       </article>
@@ -83,6 +84,12 @@ window.HistoryDesk = (() => {
     get('limit').value = '8';
     get('play').onclick = () => playing ? stop() : play();
     get('scan').onclick = () => play(true);
+    get('terminal').onclick = () => {
+      const at = syncTerminal();
+      if (!at) return;
+      stop();
+      window.Terminal.go(page.symbol, page.frame, at);
+    };
     get('slider').oninput = () => { stop(); fresh = false; seek(Number(get('slider').value)); };
     get('prev').onclick = () => load(previous.at(-1), previous.slice(0, -1), page.until, batchNumber-1);
     get('next').onclick = () => load(page.next, trail([page.cursor]), page.until, batchNumber+1);
@@ -163,6 +170,7 @@ window.HistoryDesk = (() => {
     chart?.remove();
     chart = null;
     get('query').disabled = false;
+    get('terminal').hidden = true;
     get('replay').hidden = get('results').hidden = get('status').hidden = true;
   }
 
@@ -229,7 +237,7 @@ window.HistoryDesk = (() => {
     const count = page.rows.length;
     get('csv').disabled = get('parquet').disabled = locked || !count;
     get('batch-csv').disabled = get('batch-parquet').disabled = locked || (!count && page.next == null);
-    get('limit').disabled = get('scan').disabled = locked;
+    get('limit').disabled = get('scan').disabled = get('terminal').disabled = locked;
     get('play').disabled = locked || (count < 2 && page.next == null);
     get('slider').disabled = locked || count < 2;
   }
@@ -347,6 +355,7 @@ window.HistoryDesk = (() => {
     get('slider').max = Math.max(1, count);
     position = resume && count ? 1 : count;
     if (!count) {
+      get('terminal').hidden = true;
       get('readout').textContent = '本批没有匹配的事件';
       get('position').textContent = '0 / 0';
       get('body').replaceChildren();
@@ -417,12 +426,28 @@ window.HistoryDesk = (() => {
     seek(position, true);
   }
 
+  function syncTerminal() {
+    const button = get('terminal');
+    if (!button) return;
+    // Anchor the jump to the accepted response and the visible playhead, not the editable form.
+    const row = page?.rows[position-1];
+    const at = row?.closeMs + 1;
+    button.hidden = !active || !window.Terminal?.go || page?.source !== 'candles' || page.market !== 'futures'
+      || !frames.includes(page.frame) || !Number.isSafeInteger(at) || at < 1e12 || at > Date.now() || at <= row.openMs
+      || !state.watchlist?.some(item => item.symbol === page.symbol)
+      || !state.symbols.some(item => item.symbol === page.symbol && item.quote.source === 'database');
+    if (button.hidden) return;
+    button.title = `${page.symbol} · ${page.frame} · 定位到收盘 ${timeText(at, true)} UTC+8`;
+    return at;
+  }
+
   function seek(index, reset = false) {
     const advance = !reset && index === position+1;
     position = index;
     const bar = page.rows[index-1];
     get('slider').value = index;
     get('position').textContent = `${index} / ${page.rows.length}`;
+    syncTerminal();
     if (raw()) {
       get('readout').replaceChildren(element('time', eventTime(bar.event_time)+' UTC+8'),
         element('b', `#${bar.id}`), element('span', bar.source), element('span', `接收 ${eventTime(bar.received)}`));
@@ -533,5 +558,5 @@ window.HistoryDesk = (() => {
     load();
   }
 
-  return { open, close, locate };
+  return { open, close, locate, syncTerminal };
 })();

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>行情总览 · MarketDataHub</title>
+  <title>行情终端 · MarketDataHub</title>
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/terminal.css">
@@ -26,6 +26,8 @@
   <link rel="stylesheet" href="/portfolio.css">
   <link rel="stylesheet" href="/daily.css">
   <link rel="stylesheet" href="/workspace.css">
+  <link rel="stylesheet" href="/desk.css">
+  <link rel="stylesheet" href="/tape.css">
   <script src="/charts.js" defer></script>
   <script src="/icons.js" defer></script>
   <script src="/technicals.js" defer></script>
@@ -46,6 +48,9 @@
   <script src="/studio.js" defer></script>
   <script src="/portfolio.js" defer></script>
   <script src="/daily.js" defer></script>
+  <script src="/tape.js" defer></script>
+  <script src="/panels.js" defer></script>
+  <script src="/desk.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/updates.js" defer></script>
 </head>
@@ -91,15 +96,15 @@
         </section>
       </div>
       <nav aria-label="主导航">
-        <a href="#market" aria-current="page"><i data-icon="grid"></i>行情总览</a>
+        <a href="#market" aria-current="page"><i data-icon="grid"></i>行情终端</a>
+        <a href="#radar"><i data-icon="radar"></i>市场全景</a>
         <a href="#workstation"><i data-icon="candle"></i>联动看盘</a>
         <a href="#derivatives" data-research><i data-icon="layers"></i>合约研究</a>
-        <a href="#radar"><i data-icon="radar"></i>市场雷达</a>
         <a href="#alerts"><i data-icon="bell"></i>异动提醒</a>
         <a href="#factors"><i data-icon="wave"></i>量化研究</a>
         <a href="#forecasts"><i data-icon="target"></i>预测核验</a>
         <a href="#history"><i data-icon="database"></i>数据中心</a>
-        <a href="#system"><i data-icon="pulse"></i>系统状态</a>
+        <a href="#system"><i data-icon="pulse"></i>系统管理</a>
       </nav>
       <div class="actions">
         <a id="status" href="#system" class="badge"><span class="dot"></span><span id="mode">连接中</span></a>
@@ -142,16 +147,37 @@
         </button>
         <div class="price-block"><strong id="price">—</strong><span id="change">—</span></div>
       </div>
-      <dl class="quotes">
+      <dl class="quotes" id="latest-quotes">
         <div><dt>标记价格</dt><dd id="mark">—</dd></div>
+        <div><dt>指数价格</dt><dd id="index-price">—</dd></div>
         <div><dt>24h 最高</dt><dd id="high">—</dd></div>
         <div><dt>24h 最低</dt><dd id="low">—</dd></div>
+        <div><dt>24h 振幅</dt><dd id="amplitude">—</dd></div>
         <div><dt>24h 成交额 <small>USDT</small></dt><dd id="turnover">—</dd></div>
-        <div><dt>资金费率</dt><dd id="funding">—</dd></div>
+        <div><dt>预估费率 / 倒计时</dt><dd><span id="funding">—</span> <time id="due">—</time></dd></div>
         <div><dt>持仓量 <small id="oi-unit"></small></dt><dd id="oi">—</dd></div>
       </dl>
+      <dl class="quotes" id="past-quotes" hidden></dl>
     </section>
-    <section id="market" class="workspace" aria-label="行情总览" hidden>
+    <section id="market" class="workspace" aria-label="行情终端" hidden>
+      <aside id="terminal-left">
+        <section class="panel watchlist">
+          <div class="panel-heading">
+            <h2><i data-icon="star"></i>自选 <span class="count" id="count"></span></h2>
+            <a href="#system" class="link" id="manage-watch">管理</a>
+            <button id="search" class="icon-button" title="搜索合约" aria-label="搜索合约"><i data-icon="search"></i></button>
+          </div>
+          <div id="breadth"></div>
+          <div class="watch-columns"><span>合约 / 5m 净额</span><span>走势</span><span>价格 / 24h</span></div>
+          <div id="symbols" aria-label="关注合约列表"></div>
+          <div class="desk-links"><a href="#radar">市场全景 <i data-icon="arrow"></i></a><button id="desk-compare">多币对比 <i data-icon="arrow"></i></button></div>
+        </section>
+        <section class="panel horizon-panel">
+          <div class="panel-heading"><h2><i data-icon="layers"></i>多周期趋势</h2><button id="open-indicators" class="link">指标明细</button></div>
+          <div class="horizon-label"><span>周期</span><span>方向</span><span>强度</span><span>RSI 14</span></div>
+          <div id="horizons"></div>
+        </section>
+      </aside>
       <div class="primary">
         <article class="panel chart-panel" id="chart-panel">
           <div class="toolbar">
@@ -193,23 +219,14 @@
             <div id="chart-note" class="placeholder">正在读取 K 线…</div>
           </div>
         </article>
-        <article class="panel forecast-panel">
-          <div class="panel-heading">
-            <h2 id="summary-title"><i data-icon="target"></i>预测概览</h2>
-            <a class="link" href="#forecasts">预测记录 <i data-icon="arrow"></i></a>
+        <section id="desk-pulse" class="panel" aria-label="当前行情速览">
+          <div class="cursor-bar"><strong id="cursor-mode">已收盘</strong><time id="cursor-time"></time>
+            <span id="cursor-help">悬停回看 · 点击锁定</span><button id="desk-resume" hidden>返回最新 <kbd>Esc</kbd></button>
           </div>
-          <div id="forecast-summary"></div>
-        </article>
-      </div>
-      <aside>
-        <section class="panel watchlist">
-          <div class="panel-heading">
-            <h2><i data-icon="star"></i>关注合约 <span class="count" id="count"></span></h2>
-            <button id="search" class="icon-button" title="搜索合约" aria-label="搜索合约"><i data-icon="search"></i></button>
-          </div>
-          <div class="watch-columns"><span>合约</span><span>近 3h</span><span>最新价</span><span>24h 涨跌</span></div>
-          <div id="symbols" aria-label="关注合约列表"></div>
+          <div id="signals"></div>
         </section>
+      </div>
+      <aside id="terminal-side">
         <section class="panel orderbook">
           <div class="panel-heading">
             <h2><i data-icon="book"></i>订单簿</h2>
@@ -223,6 +240,29 @@
           <div id="book"></div>
         </section>
       </aside>
+      <section id="terminal-analysis" aria-label="联动分析">
+        <div class="analysis-header">
+          <h2><i data-icon="wave"></i><span id="analysis-pair"></span>市场结构</h2>
+          <span id="analysis-time"></span>
+          <div class="switch" id="desk-range" role="group" aria-label="终端分析窗口">
+            <button data-span="1">1H</button><button data-span="4" aria-pressed="true">4H</button>
+            <button data-span="12">12H</button><button data-span="24">24H</button>
+          </div>
+        </div>
+        <div id="lens-status" role="status"></div>
+        <div id="evidence" class="panel"></div>
+        <div id="metric-grid"></div>
+        <div id="context-grid"></div>
+        <section class="panel" id="indicator-table" aria-label="多周期指标明细" tabindex="-1"></section>
+        <p id="desk-method">按观测时间回看，采用最新修订，非当时已收到的数据。时间为 UTC+8，金额为 USDT。缺失不补零；方向反映均线结构，不构成交易建议。</p>
+      </section>
+      <article class="panel forecast-panel">
+        <div class="panel-heading">
+          <h2 id="summary-title"><i data-icon="target"></i>预测概览</h2>
+          <a class="link" href="#forecasts">预测记录 <i data-icon="arrow"></i></a>
+        </div>
+        <div id="forecast-summary"></div>
+      </article>
     </section>
     <section id="workstation" aria-label="联动看盘与多币对比" hidden></section>
     <section id="research" hidden>

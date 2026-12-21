@@ -49,6 +49,9 @@
 !history.py
 !insights.py
 !research.py
+!lens.py
+!market_timeline.py
+!tape.py
 !releases.py
 !storage.py
 !requirements.txt

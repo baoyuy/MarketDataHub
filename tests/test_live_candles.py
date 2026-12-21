@@ -50,6 +50,30 @@ class CandleTests(unittest.TestCase):
         with patch.object(web, 'now_ms', return_value=now):
             return web.candle_rows(SYMBOL, frame, 400, self.data)
 
+    def test_stream_supplies_rolling_open_index_and_funding_schedule(self):
+        stamp = NOW+1
+        for kind, row in [('ticker', dict(C=stamp, c='103', h='104', l='95', q='500', P='3', o='100', v='5')),
+                          ('markPrice', dict(p='102', i='101', r='.0001', T=stamp+3600000))]:
+            collector.stream_event(self.db, dict(symbol=SYMBOL,kind=kind,data=dict(E=stamp,s=SYMBOL,**row)),stamp)
+        q = web.market_quote(self.db, SYMBOL, {}, stamp)
+        self.assertEqual((q['openPrice'],q['volume'],q['indexPrice'],q['nextFundingTime']),
+                         ('100','5','101',stamp+3600000))
+
+    def test_replay_boundary_ignores_exchange_clock_newer_bars_and_live(self):
+        storage.save_bars(self.db, SYMBOL, '5m', [bar('5m',-2),bar('5m',-1)], NOW)
+        storage.put(self.db, '', 'clock', NOW, {'offset':-1000})
+        collector.stream_event(self.db, event('5m'), NOW)
+        self.db.commit()
+        end = MONDAY-storage.WIDTH['5m']
+        with patch.object(web, 'now_ms', return_value=NOW):
+            history = web.candle_rows(SYMBOL, '5m', 400, self.data, at=str(end))
+            for at in (str(end+1), str(MONDAY+storage.WIDTH['5m']), '0'+str(end), ''):
+                with self.assertRaises(ValueError):
+                    web.candle_rows(SYMBOL, '5m', 400, self.data, at=at)
+        self.assertEqual(history['candles'],[web.candle_fields(bar('5m',-2))])
+        self.assertEqual(history['cutoff'],end)
+        self.assertIsNone(history['live'])
+
     def test_all_intervals_share_live_contract_but_not_research_inputs(self):
         self.assertEqual(set(storage.WIDTH), set(FRAMES))
         self.assertEqual(set(storage.public.INTERVALS), {'5m', '15m', '1h', '4h', '1d'})
@@ -115,6 +139,10 @@ class CandleTests(unittest.TestCase):
         payload = self.read('15m', MONDAY-500)
         self.assertEqual(payload['candles'], [web.candle_fields(bar('15m', -1))])
         self.assertEqual(payload['live']['openMs'], MONDAY)
+        with patch.object(web, 'now_ms', return_value=MONDAY-500):
+            focused = web.candle_rows(SYMBOL, '15m', 400, self.data, at=str(MONDAY))
+        self.assertEqual(focused['candles'],payload['candles'])
+        self.assertIsNone(focused['live'])
 
     def test_rest_rechecks_every_unconfirmed_close_and_does_not_rearchive_matches(self):
         frame = '30m'

@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 
 REPO = 'ghcr.io/baoyuy/marketdatahub'
-BASE = REPO+'@sha256:473681693e653e50381334a151ab6e6c62a79e97b026c9f74f8e2a28965fb232'  # v1.9.0
+BASE = REPO+'@sha256:eb4790ad711789075b9b998dd37cfe2d24dbc3fabbab1c33a4776d0d5bf3ae08'  # v2.0.0
 
 
 def probe(stage):
@@ -46,6 +46,11 @@ def probe(stage):
         assert compaction.verify(root)['archivedRows'] == 6
         assert db.execute('SELECT count(*) FROM candle_revisions WHERE previous IS NOT NULL').fetchone() == (2,)
         import collector, verifier  # Verify transitive imports in the published runtime.
+        import lens, market_timeline, tape
+        args = {'symbol':symbol,'at':str(t+60000)}
+        assert len(lens.query(db,root,args,t+60000,timeline=market_timeline.build)['timeline']['points']) == 288
+        assert tape.query(db,root,args,t+60000)['at'] == t+60000
+        assert all((Path('/app/web')/asset).is_file() for asset in web.STATIC)
         with web.DashboardServer(('127.0.0.1',0),root,Path('/app/web'),admin_dir=Path('/tmp/admin')) as server:
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()

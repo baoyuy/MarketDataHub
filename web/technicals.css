@@ -1,24 +1,51 @@
-/* The controls and readouts live outside both pane canvases so a long price,
-   more overlays or a wrapping mobile legend never covers the candles. */
+/* Keep controls and readouts outside the plots so long prices or extra
+   studies never obscure the candles. Query the panel, not the viewport. */
+#chart-panel .toolbar {
+  flex: none;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  padding: 5px 12px 4px;
+  min-height: 0;
+  gap: 2px 12px;
+}
+#chart-panel .toolbar h2 { font-size: 14px; gap: 6px; padding-right: 12px }
+#chart-panel .toolbar h2 i svg { width: 17px; height: 17px }
+#chart-panel .candle-info { grid-column: 2; font-size: 11px; column-gap: 12px }
+#chart-panel .candle-zone { margin-left: 0 }
+#chart-panel .chart-options { grid-area: 1 / 3; gap: 6px }
+#chart-panel .types { border-left: 0; padding: 0 6px 0 0 }
+#chart-panel .types button, #chart-panel #expand { height: 28px; min-width: 27px; padding-inline: 5px }
+#chart-panel .chart-options svg { width: 16px; height: 16px }
+#chart-panel #frames { grid-column: 1 / -1; gap: 3px }
+#chart-panel #frames button {
+  flex: 0 1 42px;
+  min-width: 0;
+  height: 27px;
+  padding: 0 4px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+#chart-panel #frames button[aria-pressed=true] { box-shadow: inset 0 -2px var(--accent); font-weight: 650 }
 .study-bar, .study-bar [role=group], .study-readings, #study-values, #overlay-values {
   display: flex;
   align-items: center;
 }
 .study-bar {
   justify-content: space-between;
-  padding: 6px var(--pad);
+  flex: none;
+  flex-wrap: wrap;
+  padding: 4px 12px;
   gap: 4px;
   background: color-mix(in srgb, var(--bg) 28%, var(--panel));
   border-bottom: 1px solid var(--rule);
 }
-.study-bar [role=group] { gap: 3px }
+.study-bar [role=group] { gap: 2px }
 .study-bar [role=group] > span {
   margin-right: 6px;
   font-size: 11px;
   color: var(--muted);
 }
 .study-bar button {
-  padding: 0 9px;
+  padding: 0 7px;
   min-width: 0;
   height: 26px;
   font-size: 12px;
@@ -31,14 +58,53 @@
 .study-bar button[aria-pressed=true] { background: var(--tint); color: var(--accent) }
 #chart-panel .plot { display: flex; flex-direction: column; min-height: 0; margin-bottom: 0 }
 #chart-panel #chart { order: 1; position: relative; min-height: 0; flex: 1 }
+#chart-panel #chart:focus-visible { outline: 1px solid var(--accent) }
+#chart-panel .chart-cursor-pin {
+  pointer-events: none;
+  position: absolute;
+  inset-block: 0 26px;
+  width: 1px;
+  z-index: 2;
+  background: var(--amber);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 12%, transparent);
+}
+#chart-panel .chart-cursor-pin::before {
+  content: '';
+  position: absolute;
+  left: -4px;
+  top: 0;
+  width: 9px;
+  height: 6px;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  background: inherit;
+}
+#chart-resume {
+  position: absolute;
+  right: 5px;
+  top: 3px;
+  z-index: 3;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.7;
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 9%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--amber) 48%, transparent);
+  padding: 4px 9px;
+}
+#chart-resume:hover { background: var(--elevated) }
+#chart-panel [data-cursor=pinned] #ohlc time { color: var(--amber) }
+#chart-panel [data-cursor=pinned] #ohlc time::before { content: '锁定 · ' }
+#chart-panel [data-cursor=hover] #ohlc time { color: var(--accent) }
 #chart-panel .legend {
   position: static;
   display: flex;
   flex-wrap: wrap;
-  padding: 10px 8px 6px;
-  gap: 4px 14px;
+  padding: 8px 4px 5px;
+  gap: 2px 12px;
+  line-height: 1.4;
 }
-#chart-panel #ohlc { flex: 1 0 100%; row-gap: 1px }
+#chart-panel #ohlc { flex: 1 0 100%; gap: 1px 10px }
+#chart-panel #ohlc time { font-weight: 550 }
 #chart-panel #ma-values, #overlay-values, .study-readings, #study-values { gap: 3px 12px; flex-wrap: wrap }
 #overlay-values:empty { display: none }
 .study-readings {
@@ -53,20 +119,32 @@
 #chart-panel .legend span, .study-readings span { overflow-wrap: anywhere }
 #chart-panel.expanded { overflow-y: auto }
 #chart-panel.expanded .plot { min-height: 310px }
-@container (width < 600px) {
-  .study-bar { padding: 4px 8px }
+@container (width < 610px) {
+  #chart-panel .toolbar { grid-template-columns: minmax(0,1fr) auto; padding: 4px 8px; column-gap: 4px }
+  #chart-panel .toolbar h2, #chart-panel .candle-zone { display: none }
+  #chart-panel .candle-info { grid-column: 1; column-gap: 7px }
+  #chart-panel .chart-options { grid-area: 1 / 2 }
+  #chart-panel #frames button { flex-grow: 1; padding-inline: 2px; height: 30px }
+  .study-bar { padding: 3px 8px }
   .study-bar [role=group] > span { display: none }
-  .study-bar button { height: 32px; padding: 0 8px }
+  .study-bar button { height: 30px; padding: 0 5px }
   #chart-panel .legend, .study-readings { font-size: 11px; padding-inline: 4px }
   #chart-panel #ma-values, #overlay-values, .study-readings, #study-values { gap: 2px 8px }
 }
-@container (width < 410px) {
-  .study-bar { gap: 0; padding-inline: 5px }
-  .study-bar [role=group] { gap: 1px }
-  .study-bar button { padding: 0 5px; font-size: 11px }
+@container (width < 460px) {
+  #chart-panel #frames { gap: 2px; display: grid; grid-template-columns: repeat(6,minmax(0,1fr)) }
+  #chart-panel .candle-info { padding-left: 3px }
+  #chart-panel #frames button { font-size: 12px; height: 32px }
+  .study-bar { gap: 0; padding-inline: 6px }
+  .study-bar [role=group] { gap: 1px; width:100% }
+  .study-bar [role=group] > span { display:inline; padding-left: 4px; margin-right: 3px }
+  .study-bar button { padding: 0 4px; flex: 1; font-size: 11px; white-space: nowrap }
+  .study-bar [data-study=levels] { flex: 1.55 }
   #chart-panel .legend, .study-readings { font-size: 10px; padding-block: 6px; gap: 2px 6px }
-  #chart-panel #ma-values, #overlay-values, #study-values { gap: 2px 6px }
+  #chart-panel #ma-values, #chart-panel #ohlc, #overlay-values, #study-values { gap: 2px 6px }
+  #chart-panel #ohlc time { flex: 0 0 100% }
 }
 @container (width < 318px) {
-  .study-bar button { padding: 0 4px; letter-spacing: 0 }
+  .study-bar button { padding: 0 2px; letter-spacing: 0 }
+  .study-bar [role=group] > span { display: none }
 }

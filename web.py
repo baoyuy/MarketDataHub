@@ -29,6 +29,8 @@ import history
 import insights
 import experiments
 import lab
+import lens
+import market_timeline
 import operations
 import portfolio
 import quality
@@ -36,6 +38,7 @@ import maintenance
 import replay
 import research
 import releases
+import tape
 import workstation
 import warehouse
 from storage import (MAX_WATCH, WIDTH, add_watch, archive_status, configured_watchlist,
@@ -50,6 +53,7 @@ SYMBOL = re.compile(r'[A-Z0-9]{1,32}USDT')
 FRAMES = (*WIDTH, 'spot_1m', 'spot_5m')
 CHARTS = ROOT/'node_modules/lightweight-charts'
 STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates.js', 'mark.svg',
+          'desk.css', 'desk.js', 'tape.css', 'tape.js', 'panels.js',
           'terminal.css', 'research.js', 'technicals.css', 'technicals.js', 'history.css',
           'history.js', 'monitor.js', 'monitor.css', 'integrity.js', 'workstation.js', 'workstation.css',
           'alerts.js', 'alerts.css', 'replay.js', 'replay.css', 'lab.js', 'lab.css', 'performance.css',
@@ -258,6 +262,8 @@ def market_quote(db, symbol, snapshot, now):
                 fresh=bool(db and updated and -5000 <= now-updated <= 20000),
                 source='database' if db else 'snapshot', lastPrice=ticker.get('lastPrice'),
                 tickSize=tick_size(db, symbol, snapshot),
+                indexPrice=mark.get('indexPrice'), nextFundingTime=mark.get('nextFundingTime'),
+                openPrice=ticker.get('openPrice'), volume=ticker.get('volume'),
                 markPrice=mark.get('markPrice'), fundingRate=mark.get('lastFundingRate'),
                 openInterest=interest.get('openInterest'), changePct=ticker.get('priceChangePercent'),
                 highPrice=ticker.get('highPrice'), lowPrice=ticker.get('lowPrice'), quoteVolume=ticker.get('quoteVolume'))
@@ -317,7 +323,12 @@ def market_info(data, db, symbol, now, include_coverage=False, detail=False):
     if include_coverage:
         result['coverage'] = coverage(db, symbol, snapshot)
     if not detail:
-        result['trend'] = [float(row[4]) for row in recent_bars(db, snapshot, symbol, '5m', 36, now)]
+        bars = recent_bars(db, snapshot, symbol, '5m', 36, now)
+        result['trend'] = [float(row[4]) for row in bars]
+        if bars and bars[-1][6]+1 == frame_start('5m', now if db else snapshot.get('time', {}).get('serverTime', 0)):
+            flow = research._trade_flow(bars[-1])
+            if flow:
+                result.update(net5m=flow['net'], netAt=bars[-1][6]+1)
         return result
     card = scorecard(folder, now)
     forecasts = []
@@ -415,15 +426,21 @@ def symbol_detail(symbol, data=DEFAULT_DATA, now=None):
 
 
 def candle_fields(row):
-    return dict(openMs=row[0], open=row[1], high=row[2], low=row[3], close=row[4], volume=row[5], closeMs=row[6])
+    return dict(openMs=row[0], open=row[1], high=row[2], low=row[3], close=row[4], volume=row[5], closeMs=row[6],
+                quoteVolume=row[7] if len(row)>7 else None)
 
 
-def chart_data(db, snapshot, symbol, frame, limit, now):
+def market_time(db, now):
     clock_time, clock = latest_row(db, '', 'clock')
     if clock_time and -5000 <= now-clock_time <= 120000 and isinstance(clock, dict):
         offset = clock.get('offset')
-        if isinstance(offset, int) and abs(offset) <= 3000:
-            now += offset
+        if type(offset) is int and abs(offset) <= 3000:
+            return now+offset
+    return now
+
+
+def chart_data(db, snapshot, symbol, frame, limit, now, *, cutoff=None):
+    now = market_time(db, now) if cutoff is None else cutoff
     rows = recent_bars(db, snapshot, symbol, frame, limit, now)
     candles = [candle_fields(row) for row in rows if isinstance(row, list) and len(row) >= 7]
     boundary = frame_start(frame, now)
@@ -435,7 +452,7 @@ def chart_data(db, snapshot, symbol, frame, limit, now):
     # promote an exchange-confirmed close into the separate historical series.
     live = tick = None
     delayed = False
-    if frame in WIDTH:
+    if frame in WIDTH and cutoff is None:
         tick = tick_size(db, symbol, snapshot)
         updated, row = latest_row(db, symbol, 'kline_'+frame)
         if updated and isinstance(row, list) and len(row) >= 7:
@@ -446,7 +463,7 @@ def chart_data(db, snapshot, symbol, frame, limit, now):
                 serverTime=now, live=live, tickSize=tick, gap=gap, delayed=delayed)
 
 
-def candle_rows(symbol, frame='5m', limit=120, data=DEFAULT_DATA):
+def candle_rows(symbol, frame='5m', limit=120, data=DEFAULT_DATA, *, at=None):
     if not SYMBOL.fullmatch(symbol) or frame not in FRAMES:
         raise ValueError('invalid candle request')
     limit = max(10, min(400, int(limit)))
@@ -454,10 +471,17 @@ def candle_rows(symbol, frame='5m', limit=120, data=DEFAULT_DATA):
     db = open_database(data)
     try:
         now = now_ms()
+        if at is not None and (not re.fullmatch(r'[1-9][0-9]{12}', at) or int(at)>market_time(db, now)
+                               or db is None or frame not in WIDTH or frame_start(frame, int(at))!=int(at)):
+            raise ValueError('invalid close boundary')
         if symbol not in discover_symbols(data, db, now):
             raise FileNotFoundError(symbol)
         snapshot = archived_snapshot(data/'klines'/symbol) if db is None else {}
-        return chart_data(db, snapshot, symbol, frame, limit, now)
+        if at is None:
+            return chart_data(db, snapshot, symbol, frame, limit, now)
+        result = chart_data(db, snapshot, symbol, frame, limit, now, cutoff=int(at))
+        result['cutoff'] = int(at)
+        return result
     finally:
         if db is not None:
             db.close()
@@ -489,7 +513,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def send_bytes(self, body, content_type, status=HTTPStatus.OK, *, cookie=None, filename=None):
         self.send_response(status)
         if (status == HTTPStatus.OK and not filename and urlparse(self.path).path in
-                ('/api/quality','/api/portfolio','/api/factors','/api/daily','/api/warehouse','/api/lab')
+                ('/api/quality','/api/portfolio','/api/factors','/api/daily','/api/warehouse','/api/lab','/api/lens')
                 and self.command in ('GET','HEAD') and len(body) > 8192):
             self.send_header('Vary', 'Accept-Encoding')
             if 'gzip' in (s.strip().lower() for s in self.headers.get('Accept-Encoding','').split(',')):
@@ -617,7 +641,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if request.path in ('/api/history', '/api/radar', '/api/research', '/api/review',
                                 '/api/workstation', '/api/alerts', '/api/replay', '/api/lab', '/api/quality',
                                 '/api/maintenance', '/api/gap-jobs', '/api/experiments', '/api/warehouse',
-                                '/api/factors', '/api/portfolio', '/api/daily'):
+                                '/api/factors', '/api/portfolio', '/api/daily', '/api/lens', '/api/tape'):
                 return self.analysis_route(request)
             if request.path == '/api/watchlist':
                 db = open_database(self.data_dir)
@@ -632,12 +656,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return self.send_json(symbol_detail(match.group(1), self.data_dir))
             match = re.fullmatch(r'/api/symbols/([A-Z0-9]+USDT)/candles(/stream)?', request.path)
             if match:
-                params = parse_qs(request.query)
+                params = parse_qs(request.query, max_num_fields=3, keep_blank_values=True)
+                if any(len(v)!=1 for v in params.values()) or (match.group(2) and 'at' in params):
+                    raise ValueError
                 frame = params.get('frame', ['5m'])[0]
                 if match.group(2):
                     return self.candle_stream(match.group(1), frame)
                 limit = params.get('limit', ['120'])[0]
-                return self.send_json(candle_rows(match.group(1), frame, limit, self.data_dir))
+                return self.send_json(candle_rows(match.group(1), frame, limit, self.data_dir,
+                                                  at=params.get('at', [None])[0]))
             if request.path.startswith('/api/'):
                 return self.send_error_json(HTTPStatus.NOT_FOUND, 'API endpoint not found')
             return self.serve_static(request.path)
@@ -691,6 +718,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         # Only relay deliberately authored validation messages.
                         message = str(error) if str(error).endswith('。') else '历史查询失败，请检查参数或数据。'
                         return self.send_error_json(HTTPStatus.BAD_REQUEST, message)
+                elif path == '/api/lens':
+                    result = lens.query(db, self.data_dir, args, market_time(db, now), timeline=market_timeline.build)
+                elif path == '/api/tape':
+                    result = tape.query(db, self.data_dir, args, market_time(db, now))
                 elif path == '/api/radar' and not args:
                     result = insights.radar(db, now)
                 elif path == '/api/workstation':

@@ -1,0 +1,89 @@
+/* Keep bids and asks anchored to the mid, with outer levels scrollable. */
+#terminal-side {
+  --tape-inset: 12px;
+  --tape-row: 22px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap);
+  min-width: 0;
+  align-content: stretch;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#terminal-side > .panel {
+  flex: 1 1 264px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+#terminal-side .panel-heading {
+  padding: 0 var(--tape-inset);
+  min-height: 39px;
+  gap: 6px;
+  border-bottom: 1px solid var(--rule);
+}
+#terminal-side h2 { gap: 6px; font-size: 13px; white-space: nowrap }
+#terminal-side h2 i svg { width: 15px; height: 15px }
+#terminal-side .book-modes { margin-left: auto; gap: 1px }
+#terminal-side .book-modes button { min-width: 24px; width: 24px; height: 24px; border-radius: 4px }
+#terminal-side .book-modes svg { width: 15px; height: 15px }
+#terminal-side .tape-stamp, #tape-source { color: var(--muted); font-size: 11px; white-space: nowrap }
+#terminal-side :is(.level,.book-columns,.tape-grid) {
+  display: grid;
+  grid-template-columns: minmax(0,1.2fr) repeat(2,minmax(0,1fr));
+  gap: 4px;
+  align-items: center;
+  text-align: right;
+  padding: 0 var(--tape-inset);
+  margin: 0;
+}
+#terminal-side :is(.level,.book-columns,.tape-grid,.tape-walls) > * {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#terminal-side :is(.book-columns,#tape-labels) { color: var(--muted); min-height: 26px; font-size: 11px }
+#terminal-side #book { display: flex; flex: 1; flex-direction: column; min-height: 0 }
+#terminal-side .tape-levels { display: flex; flex-direction: column; overflow-y: auto; scrollbar-width: none;
+  height: calc(5 * var(--tape-row)); flex: 1 0 auto }
+#terminal-side .tape-levels::-webkit-scrollbar { display: none }
+#terminal-side .tape-levels.tape-down { flex-direction: column-reverse }
+#terminal-side #book:not([data-side=both]) .tape-levels { height: calc(10 * var(--tape-row)) }
+#terminal-side .level { flex: none; min-height: var(--tape-row); font-size: 12px; cursor: default }
+#terminal-side .level:hover, #terminal-side .tape-trade:hover { background: var(--elevated) }
+#terminal-side .tape-wall { box-shadow: inset -3px 0 var(--side) }
+#terminal-side .tape-mid {
+  margin: 0; min-height: 34px; padding: 0 var(--tape-inset); background: var(--bg);
+  font-size: 11px; font-weight: 400; color: var(--muted); gap: 3px; flex-wrap: wrap;
+}
+#terminal-side .tape-mid b { color: var(--text); font-size: 14px; font-weight: 620 }
+#terminal-side .tape-mid span:last-child { margin-left: auto }
+#terminal-side .balance { padding: 7px var(--tape-inset) 5px; font-size: 11px }
+#terminal-side .balance .track { height: 5px; transform: skewX(-18deg); border-radius: 1px }
+#terminal-side .tape-walls { display: flex; align-items: center; justify-content: space-between; gap: 5px;
+  color: var(--muted); padding: 0 var(--tape-inset) 9px; font-size: 11px }
+#terminal-side .tape-walls b { font-weight: 500 }
+#tape-tabs { display: flex; gap: 12px; align-self: stretch }
+#tape-tabs button { color: var(--muted); border-radius: 0; font-weight: 580; font-size: 12px; white-space: nowrap }
+#tape-tabs button:hover { color: var(--text) }
+#tape-tabs button[aria-pressed=true] { color: var(--text); box-shadow: inset 0 -2px var(--accent) }
+#terminal-side .tape-grid { grid-template-columns: minmax(0,1.25fr) minmax(0,1fr) minmax(0,.85fr) }
+#terminal-side .tape-grid > :first-child { text-align: left }
+#tape-prints { flex: 1 0 auto; height: calc(10 * var(--tape-row)); padding-bottom: 4px; overflow-y: auto; scrollbar-width: thin }
+#terminal-side .tape-trade { min-height: var(--tape-row); font-size: 12px; color: var(--secondary) }
+#terminal-side .tape-trade span:first-child { font-weight: 520 }
+#terminal-side .tape-trade i { font-weight: 600; padding-right: 4px }
+#terminal-side .tape-trade time { color: var(--muted); font-size: 11px }
+#terminal-side .placeholder, #terminal-side .tape-summary {
+  flex: 1; min-height: 100%; align-content: center; justify-items: center; padding: 14px;
+  font-size: 12px; color: var(--muted);
+}
+#terminal-side .placeholder i { margin-bottom: 3px; color: var(--secondary) }
+#terminal-side .placeholder i svg { width: 26px; height: 26px }
+#terminal-side .tape-summary { display: grid; gap: 8px; justify-items: stretch }
+#terminal-side .tape-summary strong { color: var(--secondary); padding-bottom: 6px; border-bottom: 1px solid var(--rule) }
+#terminal-side .tape-summary > div { display: flex; justify-content: space-between; gap: 5px }
+#terminal-side .tape-summary b { font-weight: 520 }
+@media (max-width: 540px) {
+  #terminal-side { --tape-row: 24px }
+  #terminal-side .book-modes button { width: 30px; height: 30px }
+}

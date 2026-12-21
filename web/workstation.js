@@ -372,5 +372,16 @@ window.Workstation = (() => {
     delete byId('workstation').dataset.ready;
     if (observer) byId('ws-content').hidden = true;
   }
-  return { open, close, theme: draw };
+  function compare() {
+    const available = new Set(state.symbols.map(item => item.symbol));
+    const watched = (state.watchlist || []).map(item => item.symbol).filter(s => available.has(s));
+    const candidates = watched.length ? watched : [...available];
+    const selected = new Set([state.symbol, ...prefs.pairs.filter(s => candidates.includes(s))]);
+    prefs.mode = 'compare';
+    prefs.pairs = [...new Set([...selected, ...candidates])].filter(s => available.has(s))
+      .slice(0, Math.min(6, Math.max(3, selected.size)));
+    save();
+    location.hash = 'workstation';
+  }
+  return { open, close, compare, theme: draw };
 })();
