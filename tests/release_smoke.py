@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 
 REPO = 'ghcr.io/baoyuy/marketdatahub'
-BASE = REPO+'@sha256:eb4790ad711789075b9b998dd37cfe2d24dbc3fabbab1c33a4776d0d5bf3ae08'  # v2.0.0
+BASE = REPO+'@sha256:4b13a25a9f86b1cdfb78e44e769e93b59e919bb1db374d0257f354daabaf7ede'  # v2.1.0
 
 
 def probe(stage):
@@ -36,6 +36,22 @@ def probe(stage):
     assert db.execute('PRAGMA integrity_check').fetchone() == ('ok',)
     expected = {'seed':'99','upgrade':'99','rollback':'101','again':'102'}[stage]
     assert storage.bars_from(db, symbol, '1m', t, t+60000)[0][4] == expected
+    if stage == 'upgrade':
+        import ai_reports
+        drafts = ai_reports.Drafts()
+        main = dict(direction='震荡',confidence=50,lower=98,upper=102,dueMs=t+3600000)
+        snapshot = dict(asOf=t,symbol=symbol,levels=[],analysis={},quality={},evidence={},
+                        forecast=dict(snapshotMs=t,symbol=symbol,price=100,horizons={'1h':main}))
+        ref = drafts.issue('snapshot',snapshot,t)
+        with db:
+            storage.put(db,'','clock',t,dict(offset=0))
+            storage.put(db,'','collector',t,dict(ingest={}))
+        receipt = ai_reports.publish(db,drafts,dict(snapshotId=ref,backtestId=None,author='本地规则',
+                                     **{field:'smoke' for field in ai_reports.TEXT}),t)
+        assert not receipt['duplicate']
+    if stage in ('rollback','again'):
+        assert db.execute('SELECT symbol,next_check FROM ai_reports JOIN ai_queue ON id=report').fetchall() == [
+            (symbol,t+3600000)]
     if stage in ('upgrade','rollback'):
         bar[4] = '101' if stage == 'upgrade' else '102'
         with db:
@@ -46,6 +62,12 @@ def probe(stage):
         assert compaction.verify(root)['archivedRows'] == 6
         assert db.execute('SELECT count(*) FROM candle_revisions WHERE previous IS NOT NULL').fetchone() == (2,)
         import collector, verifier  # Verify transitive imports in the published runtime.
+        import ai_reports
+        def fixture_close(pair,frame,start,end):
+            assert (pair,frame,start,end) == (symbol,'5m',t+3300000,t+3600000)
+            return [[start,100,110,90,100,3,end-1,300,4,2,200,0]]
+        assert ai_reports.verify(db,t+4500000,fixture_close) == 1
+        assert ai_reports.read(db,'evaluation',{},t+4500000)['correct'] == 1
         import lens, market_timeline, tape
         args = {'symbol':symbol,'at':str(t+60000)}
         assert len(lens.query(db,root,args,t+60000,timeline=market_timeline.build)['timeline']['points']) == 288

@@ -28,6 +28,7 @@
   <link rel="stylesheet" href="/workspace.css">
   <link rel="stylesheet" href="/desk.css">
   <link rel="stylesheet" href="/tape.css">
+  <link rel="stylesheet" href="/ai.css">
   <script src="/charts.js" defer></script>
   <script src="/icons.js" defer></script>
   <script src="/technicals.js" defer></script>
@@ -51,6 +52,7 @@
   <script src="/tape.js" defer></script>
   <script src="/panels.js" defer></script>
   <script src="/desk.js" defer></script>
+  <script src="/ai.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/updates.js" defer></script>
 </head>
@@ -97,6 +99,7 @@
       </div>
       <nav aria-label="主导航">
         <a href="#market" aria-current="page"><i data-icon="grid"></i>行情终端</a>
+        <a href="#ai"><i data-icon="ai"></i>AI 研究</a>
         <a href="#radar"><i data-icon="radar"></i>市场全景</a>
         <a href="#workstation"><i data-icon="candle"></i>联动看盘</a>
         <a href="#derivatives" data-research><i data-icon="layers"></i>合约研究</a>
@@ -134,6 +137,45 @@
     <section id="studio" aria-label="因子与多币研究" hidden></section>
     <section id="portfolio" aria-label="组合模拟" hidden></section>
     <section id="daily" aria-label="研究日报" hidden></section>
+    <section id="ai" aria-label="AI 研究中心" hidden>
+      <header class="ai-heading">
+        <div><h1><i data-icon="ai"></i>AI 研究中心</h1><p>本地分析 · 发布留档 · 1h 方向核验</p></div>
+        <button id="ai-settings" class="ai-action" aria-haspopup="dialog"><i data-icon="release"></i>本地接入</button>
+      </header>
+      <p id="ai-error" role="alert" hidden></p>
+      <div class="ai-controls">
+        <label>研究范围 <select id="ai-symbol"><option value="">全部合约</option></select></label>
+        <div class="switch" role="group" aria-label="报告筛选">
+          <button id="ai-all" aria-pressed="true">全部报告</button><button id="ai-wrong" aria-pressed="false">错判复盘</button>
+        </div>
+      </div>
+      <div id="ai-stats" class="panel" aria-label="所选范围全部报告表现" hidden></div>
+      <div class="ai-layout">
+        <section id="ai-archive" class="panel" aria-label="报告列表" hidden>
+          <div class="panel-heading"><h2>研究记录</h2><button id="ai-latest" class="link">回到最新</button></div>
+          <div id="ai-list"></div>
+          <div class="ai-pager"><button id="ai-newer" hidden>上一页</button><button id="ai-more" hidden>更早记录</button></div>
+        </section>
+        <article id="ai-report" tabindex="-1" aria-label="研究报告"><p class="muted">正在读取研究记录…</p></article>
+      </div>
+      <p class="muted">独立于预测台账。方向命中不等于交易盈利；本页仅展示研究，不执行交易。时间均为北京时间 UTC+8。</p>
+      <dialog id="ai-access" aria-labelledby="ai-access-title">
+        <div class="panel-heading"><h2 id="ai-access-title"><i data-icon="ai"></i>连接本地 Codex</h2><button id="ai-dismiss" class="icon-button" aria-label="关闭并清除凭据"><i data-icon="close"></i></button></div>
+        <div class="ai-setup">
+          <p>在本地安装仓库中的 <strong>marketdatahub-analyst</strong> Skill。凭据供脚本读取研究数据、发布报告，请勿发给模型或粘贴到聊天中。</p>
+          <div id="ai-access-state" role="status"></div>
+          <div class="ai-row"><button id="ai-rotate" class="primary-button" disabled>生成凭据</button><button id="ai-revoke" class="danger-button" hidden>撤销凭据</button></div>
+          <div id="ai-secret" hidden>
+            <label for="ai-token">仅显示一次，关闭或 60 秒后清除显示</label>
+            <div class="ai-row"><input id="ai-token" type="text" readonly autocomplete="off" spellcheck="false"><button id="ai-copy-key" class="ai-action">复制</button></div>
+          </div>
+          <p>按默认安装路径在本机终端执行以下命令，在提示时输入凭据：</p>
+          <code id="ai-configure"></code>
+          <p>再通过 Codex 分析并确认发布。网页不持有模型密钥。</p>
+          <button id="ai-done" class="ai-action">完成并清除显示</button>
+        </div>
+      </dialog>
+    </section>
     <section id="empty" class="panel empty-state" aria-live="polite">
       <i data-icon="pulse"></i><h1 id="empty-title">正在读取行情</h1><p id="empty-note">正在检查本地行情和预测台账</p>
       <a class="link" href="#system">查看系统状态 <i data-icon="arrow"></i></a>
@@ -240,6 +282,9 @@
           <div id="book"></div>
         </section>
       </aside>
+      <a class="panel" id="ai-brief" href="#ai" hidden>
+        <strong><i data-icon="ai"></i>AI 研究</strong><span id="ai-brief-body"></span><i data-icon="arrow"></i>
+      </a>
       <section id="terminal-analysis" aria-label="联动分析">
         <div class="analysis-header">
           <h2><i data-icon="wave"></i><span id="analysis-pair"></span>市场结构</h2>

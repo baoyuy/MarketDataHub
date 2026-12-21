@@ -48,6 +48,7 @@ COPY gap_jobs.py telemetry.py diagnostics.py ./
 COPY alerts.py notifier.py workstation.py ./
 COPY lab.py lab_inputs.py lab_factors.py lab_risk.py experiments.py performance.py replay.py ./
 COPY factors.py portfolio.py daily.py ./
+COPY ai_access.py ai_archive.py ai_market.py ai_reports.py ./
 COPY skills/nofx-futures-analysis/scripts ./skills/nofx-futures-analysis/scripts
 COPY web ./web
 COPY --from=charts /src/node_modules/lightweight-charts/LICENSE ./node_modules/lightweight-charts/

@@ -187,8 +187,10 @@ def database(path=None, initialize=False):
         warehouse.initialize(connection)
         import daily
         import portfolio
+        import ai_reports
         daily.initialize(connection)
         portfolio.initialize(connection)
+        ai_reports.initialize(connection)
         if connection.execute("SELECT value FROM settings WHERE key='watch_seeded'").fetchone() is None:
             stamp = now_ms()
             connection.executemany('INSERT OR IGNORE INTO watch_config VALUES(?,?,?)',

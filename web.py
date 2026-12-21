@@ -12,6 +12,7 @@ import socket
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 import admin
+import ai_access
+import ai_archive
+import ai_market
+import ai_reports
 import alerts
 import archive_metrics
 import capacity
@@ -53,6 +58,7 @@ SYMBOL = re.compile(r'[A-Z0-9]{1,32}USDT')
 FRAMES = (*WIDTH, 'spot_1m', 'spot_5m')
 CHARTS = ROOT/'node_modules/lightweight-charts'
 STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates.js', 'mark.svg',
+          'ai.js', 'ai.css',
           'desk.css', 'desk.js', 'tape.css', 'tape.js', 'panels.js',
           'terminal.css', 'research.js', 'technicals.css', 'technicals.js', 'history.css',
           'history.js', 'monitor.js', 'monitor.css', 'integrity.js', 'workstation.js', 'workstation.css',
@@ -61,6 +67,7 @@ STATIC = {'index.html', 'styles.css', 'icons.js', 'app.js', 'chart.js', 'updates
           'studio.js', 'studio.css', 'daily.js', 'daily.css', 'portfolio.js', 'portfolio.css', 'workspace.css',
           'gap-jobs.js', 'gap-jobs.css', 'diagnostics.js', 'diagnostics.css', 'warehouse.js', 'warehouse.css'}
 LOGIN_FILES = {'/login': 'login.html', '/login.css': 'login.css', '/login.js': 'login.js'}
+AI_READ = {*ai_market.VIEWS, 'manifest', 'part', 'reports', 'evaluation'}
 HOST = re.compile(r'([a-z0-9.-]{1,253}|\[::1\])(?::[0-9]{1,5})?')
 UPDATE_SOCKET = '/run/mdh-updater/control.sock'
 UPDATE_TOKEN = Path('/run/mdh-updater/web.token')
@@ -595,6 +602,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.cookie_name = 'mdh-admin' if self.local else admin.COOKIE
         if read and path in LOGIN_FILES:
             return self.serve_login(path)
+        # A reverse proxy may forward its own Basic header. It never grants
+        # dashboard access here: the regular cookie and origin checks still apply.
+        auth = self.headers.get_all('Authorization', [])
+        if auth and (len(auth) != 1 or not auth[0].lower().startswith('basic ')):
+            if (len(auth) != 1 or 'Cookie' in self.headers
+                    or 'Origin' in self.headers or 'Sec-Fetch-Site' in self.headers
+                    or not self.server.analyst.valid(self.host, auth[0])):
+                return self.send_error_json(HTTPStatus.UNAUTHORIZED, '研究凭据无效，或客户端混用了浏览器身份。')
+            return self.ai_route(request, analyst=True)
         if not read:
             origin = self.headers.get('Origin')
             if ((origin != 'https://'+self.host and not (self.local and origin == 'http://'+self.host))
@@ -613,6 +629,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return self.send_error_json(HTTPStatus.UNAUTHORIZED, '请登录管理员账号。')
         if logout:
             return self.send_json({'ok': True}, cookie='')
+        if path.startswith('/api/ai/'):
+            return self.ai_route(request, analyst=False)
         if read:
             return self.read_route(request)
         if self.command == 'POST':
@@ -628,6 +646,66 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '服务暂不可用。')
 
     do_HEAD = do_POST = do_DELETE = do_GET
+
+    def ai_route(self, request, *, analyst):
+        view = request.path.removeprefix('/api/ai/')
+        post = self.command == 'POST'
+        allowed = ({'reports'} if post else AI_READ) if analyst else (
+            {'access'} if post else {'access', 'reports', 'evaluation'})
+        if (not request.path.startswith('/api/ai/') or view not in allowed
+                or self.command not in ('GET', 'POST')):
+            return self.send_error_json(HTTPStatus.FORBIDDEN, '当前身份无此操作权限。')
+        if (request.fragment or request.params or request.netloc or len(request.query)>2048
+                or (post or view == 'access') and request.query):
+            raise ValueError
+        params = parse_qs(request.query, keep_blank_values=True, strict_parsing=True, max_num_fields=12) if request.query else {}
+        if any(len(v) != 1 or not 0 < len(v[0]) <= (512 if k == 'symbols' else 64) for k,v in params.items()):
+            raise ValueError
+        args = {k:v[0] for k,v in params.items()}
+        body = self.payload(32768 if view == 'reports' else 256) if post else None
+        if view == 'access':
+            return self.send_json(self.server.analyst.manage(self.host, now_ms(), body))
+        slots = self.server.analytics
+        if view in ('part', 'manifest'):
+            slots = self.server.exports
+        elif view in ('backtest', 'features'):
+            slots = self.server.simulations
+        if not slots.acquire(blocking=False):
+            return self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '研究查询繁忙，请稍后重试。')
+        try:
+            now = now_ms()
+            if post:
+                path = self.data_dir/'market.sqlite3'
+                if not path.is_file():
+                    raise OSError
+                with closing(database(path)) as db:
+                    result = ai_reports.publish(db, self.server.drafts, body, now)
+            else:
+                db = open_database(self.data_dir)
+                try:
+                    if view in ('reports', 'evaluation'):
+                        result = ai_reports.read(db, view, args, market_time(db, now))
+                    elif view in ('manifest', 'part'):
+                        result = ai_archive.query(db, self.data_dir, view, args, now)
+                    else:
+                        result = ai_market.query(db, self.data_dir, view, args, now)
+                        if view in ('snapshot', 'backtest'):
+                            result[view+'Id'] = self.server.drafts.issue(view, result, now)
+                finally:
+                    if db is not None:
+                        db.close()
+            if view == 'part':
+                return self.send_bytes(result, 'application/octet-stream')
+            return self.send_json(result)
+        except FileNotFoundError:
+            self.send_error_json(HTTPStatus.NOT_FOUND, '报告或分片不存在，请刷新后重试。')
+        except ValueError as exc:
+            message = str(exc) if str(exc).endswith('。') else '研究参数或数据无效。'
+            self.send_error_json(HTTPStatus.BAD_REQUEST, message)
+        except (sqlite3.Error, OSError):
+            self.send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, '研究数据尚未就绪，请稍后重试。')
+        finally:
+            slots.release()
 
     def read_route(self, request):
         try:
@@ -925,6 +1003,8 @@ class DashboardServer(ThreadingHTTPServer):
         if self.admin_host and not HOST.fullmatch(self.admin_host):
             raise ValueError('MDH_ADMIN_HOST 只填写域名和非默认端口，不包含协议或路径。')
         self.sessions = admin.Sessions(admin_dir or admin.admin_dir())
+        self.analyst = ai_access.Access(self.sessions)
+        self.drafts = ai_reports.Drafts()
         self.analytics = threading.BoundedSemaphore(4)
         self.exports = threading.BoundedSemaphore(2)
         self.simulations = threading.BoundedSemaphore(1)

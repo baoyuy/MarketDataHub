@@ -1,0 +1,4 @@
+interface:
+  display_name: "MarketDataHub 量化研究"
+  short_description: "通过受限接口分析关注币种、扫描行情、核验方向并发布研究报告"
+  default_prompt: "使用 $marketdatahub-analyst 分析 BTC，核对数据质量、趋势和反证，先给我一份草稿。"

@@ -1777,3 +1777,162 @@ db.close()
   }
   assert.deepEqual(errors, []);
 });
+
+test('AI research: empty ledger, no invented performance, access confirmation and one-time secret',
+  {timeout:25000}, async context => {
+    const {page,url} = await dashboard(context);
+    const errors = [], changes = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', req => {
+      if (req.method() === 'POST' && req.url().endsWith('/api/ai/access')) changes.push(req.postDataJSON().action);
+    });
+    await page.goto(`${url}/#ai`);
+    await page.locator('.ai-empty, #ai-error:not([hidden]), #error:not([hidden])').first().waitFor();
+    assert.equal(await page.locator('#ai-error').innerText(), '');
+    assert.equal(await page.locator('#error').innerText(), '');
+    assert.match(await page.locator('#ai-stats').innerText(), /暂无样本/);
+    assert.match(await page.locator('.ai-empty').innerText(), /\$marketdatahub-analyst/);
+    await fitDesk(page, '#ai');
+    await page.locator('#ai-settings').click();
+    page.once('dialog', dialog => dialog.dismiss());
+    await page.locator('#ai-rotate').click();
+    assert.deepEqual(changes, []);
+    page.on('dialog', dialog => dialog.accept());
+    await page.locator('#ai-rotate').click();
+    await page.locator('#ai-token').waitFor();
+    assert.ok(await page.locator('#ai-token').evaluate(input => /^mdh_[A-Za-z0-9_-]{43}$/.test(input.value)));
+    await page.keyboard.press('Escape');
+    await page.locator('#ai-access').waitFor({state:'hidden'});
+    assert.equal(await page.locator('#ai-token').inputValue(), '');
+    assert.ok(await page.evaluate(() => !JSON.stringify([localStorage,sessionStorage]).includes('mdh_')));
+    await page.locator('#ai-settings').click();
+    await page.locator('#ai-revoke').click();
+    await page.locator('#ai-revoke').waitFor({state:'hidden'});
+    assert.deepEqual(changes, ['rotate','revoke']);
+    assert.deepEqual(errors, []);
+  });
+
+test('AI research: report filtering, frozen evidence, chart cutoffs, navigation and mobile layout',
+  {timeout:30000}, async context => {
+    const {page,url,directory} = await dashboard(context);
+    await seedResearch(directory);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const end = Math.floor(Date.now()/300000)*300000, anchor = end-4200000, due = anchor+3900000;
+    const report = {id:1, symbol:'CLOUSDT', asOf:anchor+1000, publishedAt:anchor+5000, price:105, due,
+      direction:'上涨',confidence:64,lower:104,upper:106.006,author:'Codex',headline:'复盘 <img src=x> 的误判',
+      thesis:'多方证据尚未得到确认',counter:'持仓回落',invalidation:'支撑失效',risk:'成交稀疏',
+      levels:[{label:'支撑1',price:104},{label:'阻力1',price:106}],
+      evidence:{stage:'整理',oiChange1h:-0.5,net1h:null,bull:['价格反弹'],bear:['合约流出'],warnings:['盘口缺失'],
+        frames:[{frame:'5m',bias:'中性',close:105,atr14:5,rsi14:55,ema9:102,ema21:110}]},
+      backtest:{strategy:'趋势跟踪',frame:'5m',trainTrades:32,testTrades:15,netPct:-1.2,drawdownPct:2,winPct:40,
+        from:anchor-86400000,to:anchor,fee:4,slippage:2,hold:12,oos:30,warnings:[]},
+      result:{state:'wrong',close:105,actual:'震荡',returnPct:0,verifiedAt:due+10000}};
+    const latest = {...report,id:2,asOf:end+1000,publishedAt:end+5000,due:end+3900000,
+      headline:'最新研究',result:{state:'pending',close:null,actual:null,verifiedAt:null,returnPct:null},backtest:null};
+    let failNextPage = false;
+    await page.route('**/api/ai/reports**', async route => {
+      const query = new URL(route.request().url()).searchParams;
+      if (failNextPage) {
+        failNextPage = false;
+        return route.fulfill({status:503});
+      }
+      if (query.get('id')) return route.fulfill({json:report});
+      const older = query.has('errors') || query.has('before');
+      await route.fulfill({json:{items:[older ? report : latest], next:older ? null : 2, now:Date.now()}});
+    });
+    const sample = {correct:0,total:1,accuracyPct:0};
+    await page.route('**/api/ai/evaluation**', route => route.fulfill({json:{issued:2,pending:1,unverified:0,
+      ...sample,byDirection:[{direction:'上涨',...sample}],nonOverlapping:sample}}));
+    await page.goto(url);
+    await page.locator('#ai-brief').getByText('最新研究').waitFor();
+    await page.locator('#ai-brief').click();
+    await page.locator('.ai-article[data-id="2"]').waitFor();
+    assert.equal(await page.locator('#ai-symbol').inputValue(),'CLOUSDT');
+    assert.doesNotMatch(await page.locator('#ai-symbol').textContent(), /\[object Object\]/);
+    await page.locator('#ai-more').click();
+    await page.locator('.ai-article[data-id="1"]').waitFor();
+    failNextPage = true;
+    await page.locator('#ai-newer').click();
+    await page.locator('#ai-error:not([hidden])').waitFor();
+    assert.ok(await page.locator('.ai-article[data-id="1"]').isVisible());
+    await page.locator('#ai-newer').click();
+    await page.locator('.ai-article[data-id="2"]').waitFor();
+    assert.ok(await page.locator('#ai-newer').isHidden());
+    await page.locator('#ai-wrong').click();
+    await page.locator('.ai-article[data-id="1"]').waitFor();
+    assert.match(await page.locator('#ai-report').innerText(), /上涨 → 震荡/);
+    await page.getByText('核验规则与未舍入价格').click();
+    assert.match(await page.locator('#ai-report').innerText(), /严格高于 106\.006/);
+    assert.match(await page.locator('#ai-report').innerText(), /训练 32 笔 \/ 样本外 15 笔/);
+    assert.match(await page.locator('#ai-report').innerText(), /<img src=x>/);
+    assert.equal(await page.locator('#ai-report img').count(), 0);
+    await fitDesk(page, '#ai');
+    for (const width of [1920,1621,1251,1121,661]) {
+      await page.setViewportSize({width,height:900});
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px overflow`);
+    }
+    await page.setViewportSize({width:1440,height:900});
+    await page.getByRole('button',{name:'回看快照'}).click();
+    await page.locator(`#terminal-analysis[data-ready="${anchor}"]`).waitFor();
+    assert.match(await page.locator('#ai-brief-body').innerText(), /快照回看.*K 线截至.*支撑1/);
+    assert.doesNotMatch(await page.locator('#ai-brief-body').innerText(), /错判/);
+    await page.locator('#chart').press('ArrowLeft');
+    assert.ok(await page.locator('#ai-brief').isHidden());
+    await page.locator('#chart').press('ArrowRight');
+    await page.locator('#ai-brief').click();
+    await page.locator('.ai-article[data-id="1"]').waitFor();
+    await page.getByRole('button',{name:'回看到期'}).click();
+    await page.locator(`#terminal-analysis[data-ready="${due}"]`).waitFor();
+    assert.match(await page.locator('#ai-brief-body').innerText(), /到期回看/);
+    await page.locator('#desk-resume').click();
+    await page.locator('#ai-brief').getByText('最新研究').waitFor();
+    assert.deepEqual(errors, []);
+  });
+
+test('AI research: real published snapshot, on-demand audit, missing close and report copy',
+  {timeout:25000}, async context => {
+    const {page,url,directory} = await dashboard(context);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await execFileAsync('python3',['-B','-c',`
+import sys
+from pathlib import Path
+sys.path.insert(0, 'tests')
+import ai_market, ai_reports, storage
+from test_ai_market import MarketResearch, NOW, SYMBOL
+root = Path(sys.argv[1])
+db = storage.database(root/'market.sqlite3', initialize=True)
+with db:
+    storage.add_watch(db, SYMBOL, NOW)
+    storage.put(db, '', 'clock', NOW, dict(offset=0))
+    storage.put(db, '', 'collector', NOW, dict(failed=[]))
+    fixture = MarketResearch()
+    fixture.db = db
+    fixture.live()
+drafts = ai_reports.Drafts()
+snapshot = ai_market.query(db, root, 'snapshot', dict(symbol=SYMBOL), NOW)
+ref = drafts.issue('snapshot', snapshot, NOW)
+body = dict(author='Codex', snapshotId=ref, backtestId=None, headline='历史快照测试', thesis='主方向保持不变',
+            counter='短线背离', invalidation='结构反转', risk='高波动')
+ai_reports.publish(db, drafts, body, NOW)
+db.close()
+`,directory]);
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator,'clipboard',{value:{writeText(text) { window.copied = text; }}});
+    });
+    await page.goto(`${url}/#ai`);
+    await page.locator('.ai-lead').getByText('历史快照测试').waitFor();
+    assert.match(await page.locator('#ai-report').innerText(), /到期缺证/);
+    assert.match(await page.locator('#ai-stats').innerText(), /暂无样本/);
+    await page.getByText('检查快照数据质量与原始分析').click();
+    await page.getByText('原始分析 JSON').click();
+    await page.locator('.ai-audit pre').waitFor();
+    assert.match(await page.locator('.ai-audit pre').innerText(), /CLOUSDT/);
+    await page.getByRole('button',{name:'复制报告'}).click();
+    const copied = await page.evaluate(() => window.copied);
+    assert.match(copied, /短线背离/);
+    assert.doesNotMatch(copied, /复制报告|原始分析 JSON|回看快照/);
+    await fitDesk(page, '#ai');
+    assert.deepEqual(errors, []);
+  });

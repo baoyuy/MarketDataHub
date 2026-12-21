@@ -8,6 +8,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 
 import alerts
+import ai_reports
 from storage import (DATA, MINUTE, WIDTH, atomic_json, bars_from, database, encode, get, now_ms,
                      public, tail)
 from analyze import store
@@ -95,6 +96,11 @@ def serve():
             if abs(offset) > 3000:
                 raise ValueError('交易所时钟未对齐')
             now += offset
+            try:
+                ai_reports.verify(db, now, fetch=public.historical)
+            except Exception:
+                db.rollback()
+                logging.exception('research report verification delayed')
             for directory in (DATA/'klines').glob('*USDT/predictions'):
                 folder = directory.parent
                 key = (now//(5*MINUTE), directory.stat().st_mtime_ns)

@@ -98,6 +98,10 @@ nav a i svg { width:16px; height:16px }
 
 /* Keep every destination visible, including on a 320px screen. */
 @media (min-width:566px) { nav { padding-inline-end:9px } }
+@media (min-width:1621px) {
+  .bar-content { gap:32px }
+  nav { gap:clamp(18px,1.4vw,26px) }
+}
 @media (min-width:981px) and (max-width:1620px) {
   .bar-content { gap:clamp(14px,1.65vw,23px) }
   nav { gap:clamp(12px,1.5vw,22px) }
@@ -118,8 +122,8 @@ nav a i svg { width:16px; height:16px }
   .actions #status { display:none }
 }
 @media (max-width:565px) {
-  nav { display:grid; grid-template-columns:repeat(3,1fr); height:auto; margin:10px 0 8px; gap:3px }
-  nav a { height:35px; justify-content:center; border-radius:6px; font-size:13px }
+  nav { display:grid; grid-template-columns:repeat(5,1fr); height:auto; margin:10px 0 8px; gap:3px }
+  nav a { height:35px; justify-content:center; border-radius:6px; font-size:clamp(11px,3.2vw,13px) }
   nav a[aria-current] { background:var(--tint) }
   nav a[aria-current]::after { display:none }
   nav a.issue::before { right:3px; top:7px }

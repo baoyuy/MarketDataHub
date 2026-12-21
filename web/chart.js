@@ -22,7 +22,7 @@ function marketChart() {
   let bars = [], kind = 'candle', study = 'volume', lines = [];
   let minMove, liveOpen, displayedBar;
   let selected = null, pinned = false, listener;
-  let references = {}, levelLines = [];
+  let references = {}, reportLevels = null, levelLines = [];
   const maValues = document.getElementById('ma-values');
   const overlayValues = document.createElement('div');
   const studyValues = document.createElement('div');
@@ -139,8 +139,9 @@ function marketChart() {
     for (const line of levelLines) prices.removePriceLine(line);
     levelLines = [];
     if (!active.has('levels')) return;
-    for (const [key, title, tone] of [['support','支撑','up'], ['resistance','压力','down']]) {
-      const price = references[key];
+    const levels = reportLevels?.length ? reportLevels.map(item => [item.price, `AI · ${item.label}`, 'violet'])
+      : [[references.support,'支撑','up'], [references.resistance,'压力','down']];
+    for (const [price, title, tone] of levels) {
       if (!Number.isFinite(price) || price <= 0) continue;
       levelLines.push(prices.createPriceLine({price, title, color:palette[tone], lineWidth:1,
         lineStyle:library.LineStyle.Dotted, axisLabelVisible:true}));
@@ -151,6 +152,12 @@ function marketChart() {
     const {support, resistance} = values || {};
     if (support === references.support && resistance === references.resistance) return;
     references = {support, resistance};
+    renderLevels();
+  }
+
+  function aiLevels(values) {
+    if (values === reportLevels) return;
+    reportLevels = values;
     renderLevels();
   }
 
@@ -194,7 +201,7 @@ function marketChart() {
     ['ma', 'MA', '移动平均线 · 7 / 25 / 99'], ['ema', 'EMA', '指数移动均线 · 9 / 21'],
     ['boll', 'BOLL', '布林带 · 20 周期 ± 2 倍标准差'],
     ['vwap', 'VWAP', '20 根连续 K 线的成交额 / 成交量，缺少成交额时留空'],
-    ['levels', '支撑/压力', '显示或隐藏当前分析时点可用的支撑线与压力线']
+    ['levels', '支撑/压力', '显示或隐藏当前分析时点的支撑线与压力线，AI 报告回放时显示报告价位']
   ]), controls('副图', [
     ['volume', 'VOL', '仅成交量与均量线 · 5 / 10'], ['macd', 'MACD', '成交量 + 异同移动平均线 · 12 / 26 / 9，柱值为 DIF − DEA'],
     ['rsi', 'RSI', '成交量 + 相对强弱指数 · 14'], ['atr', 'ATR', '成交量 + 平均真实波幅 · 14']
@@ -362,7 +369,7 @@ function marketChart() {
     chart.subscribeClick(togglePin);
     // The second tap of a quick pair is delivered as a double-click only.
     chart.subscribeDblClick(togglePin);
-    palette = { up: color('up'), down: color('down') };
+    palette = { up: color('up'), down: color('down'), violet: color('violet') };
     setSeries();
     renderLevels();
     const visible = Math.max(26, Math.min(130, Math.round(container.clientWidth / 9.6)));
@@ -458,5 +465,5 @@ function marketChart() {
     document.querySelectorAll('[data-chart]').forEach((item) => item.setAttribute('aria-pressed', String(item === button)));
     draw();
   }));
-  return { update, showNote, draw, levels, resume, pin:pinTime, onInspect(fn) { listener = fn; } };
+  return { update, showNote, draw, levels, aiLevels, resume, pin:pinTime, onInspect(fn) { listener = fn; } };
 }

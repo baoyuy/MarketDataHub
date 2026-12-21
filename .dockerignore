@@ -6,6 +6,10 @@
 !package.json
 !package-lock.json
 !admin.py
+!ai_access.py
+!ai_archive.py
+!ai_market.py
+!ai_reports.py
 !alerts.py
 !notifier.py
 !workstation.py

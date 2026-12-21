@@ -19,7 +19,7 @@ docker compose ps
 
 ## Web 仪表盘
 
-**v2.0.0 可直接升级到 [v2.1.0](docs/releases/v2.1.0.md)**，无需迁库、重建归档、增加服务或重设账号。升级前请给整个行情卷做一致性快照或停写备份（包括 SQLite、WAL、接收缓冲、台账、实验和归档），单独备份管理员卷、部署配置和更新器状态。保持 Compose 项目名、挂载与 UID/GID 不变。受管部署点击左上角「版本号 → 检查更新」，核对目标后点「立即更新」；未启用更新器时按 [Docker 手动更新](#从-github-container-registry-更新)操作。切换期间可能遗漏无法回补的实时事件，回退镜像不还原数据。Web 重建后用原账号登录，到「系统管理」检查服务心跳、关注列表和归档队列。见[在线更新](#在线更新)和[备份指南](docs/backups.md)。
+**[v2.1.0](docs/releases/v2.1.0.md) 可直接升级到 [v2.2.0](docs/releases/v2.2.0.md)**，无需迁库、重建归档、增加服务或重设账号。升级前请给整个行情卷做一致性快照或停写备份（包括 SQLite、WAL、接收缓冲、台账、实验和归档），单独备份管理员卷、部署配置和更新器状态。保持 Compose 项目名、挂载与 UID/GID 不变。受管部署点击左上角「版本号 → 检查更新」，核对目标后点「立即更新」；未启用更新器时按 [Docker 手动更新](#从-github-container-registry-更新)操作。切换期间可能遗漏无法回补的实时事件，回退镜像不还原数据。Web 重建后用原账号登录，到「系统管理」检查服务心跳、关注列表和归档队列。见[在线更新](#在线更新)和[备份指南](docs/backups.md)。
 
 从 v1.3.0、v1.5.0、v1.7.0 或 v1.9.0 跨版本升级的用户请同时参考 [v2.0.0 说明](docs/releases/v2.0.0.md)。无需逐个安装中间版本。初次启动会补建索引及新表，请留足磁盘和启动时间，在「数据中心 → 研究仓库」查看进度。旧版菜单可能只显示 `sha-xxxxxxx`，请先核对发布提交。**在线巡检和官方 1m 日包核对默认开启；自动备份、冷副本和外部通知默认关闭**。受管更新不要自行更改挂载。
 
@@ -31,6 +31,7 @@ docker compose ps
 
 ### 量化研究
 
+- **[AI 研究中心](docs/ai-analyst.md)**：用本机 Codex 扫描关注池、分析资金与行情、做历史研究；确认后将解读和可选回测发布到看板。从报告回看主图支撑阻力、核对冻结证据，服务器到期验证 1 小时方向。默认不发布，不在服务器运行模型。
 - **[因子研究与多币矩阵](docs/studio.md)**：同一时点比较最多 8 个合约。首币可看 38 个因子的样本内外 IC、Rank IC、五档前瞻衰减、五分组收益、相关热图及覆盖；矩阵按指定因子跨币比较，支持回看北京时间、排序、筛选与 CSV 导出。
 - **[组合模拟](docs/portfolio.md)**：按币种权重与多因子票权模拟，支持风险仓位、止损止盈与移动止损、滑点和费用压力测试、滚动样本外、保存对照和逐笔导出。模拟不发订单，不改变预测核验台账；原单币回测仍在「预测核验 → 回测实验室」。
 - **[研究日报](docs/daily.md)**：UTC 00:15 后生成昨日快照，用当时的关注列表，支持历史查询、补报与下载。后续官方核验单列，不覆盖晨报。外部推送默认关闭。
@@ -80,6 +81,14 @@ python3 -B web.py
 ```
 
 ## 可选：本机分析与预测同步
+
+### 推荐：本地 Codex + AI 研究中心
+
+安装仓库内的 [marketdatahub-analyst](skills/marketdatahub-analyst/SKILL.md)，通过「AI 研究 → 本地接入」在 Mac 终端绑定一次研究凭据，不需要 SSH 或服务器上的模型密钥。在新 Codex 会话中说「`$marketdatahub-analyst` 分析 BTC 的资金流和反证，先不要发布」。只有明确要求发布的报告才会进入 AI 研究中心，成绩与旧台账分开计算。看[首次接入与报告复盘](docs/ai-analyst.md)、[研究与回测口径](docs/ai-market.md)和[按日增量同步与离线分析](docs/ai-archive.md)。
+
+### 旧版 NOFX 预测台账（SSH）
+
+以下命令只适用于原「预测核验」台账，不是 AI 研究中心的接入步骤。
 
 本机可将 `~/.codex/skills/nofx-futures-analysis` 链接到仓库内的 `skills/nofx-futures-analysis`。下文的 Mac 项目目录仅为示例。服务器 SSH 登录用户的 `~/market-data-hub` 目录需包含 `compose.yaml` 和部署所用的 `.env`（如有），并有运行 Docker Compose 的权限。客户端通过 `docker compose exec -T collector` 调用镜像内的 `bridge.py`，无需开放 RPC 端口。没有 `compose.yaml` 时兼容原 Python 进程部署。直接 REST 回退使用服务器的 `python3`。
 
@@ -293,7 +302,7 @@ v1.0.0 和 v1.0.1 的镜像不带登录。第一次切换需要同时更新 Comp
 源码开发和本机运行采集器需要 Python 3.11+、Go 1.24+、Node.js 20+ 和已安装的 Google Chrome。测试使用临时目录，不写正式台账。
 
 ```sh
-python3 -m pip install -r requirements.txt
+python3 -m pip install -r requirements.txt -r skills/marketdatahub-analyst/requirements.txt
 python3 -B -m unittest discover -s tests -v
 go test ./...
 go vet ./...

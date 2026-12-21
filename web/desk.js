@@ -51,6 +51,7 @@ window.Terminal = (() => {
 
   function cursor(at, pinned) {
     byId('market').dataset.cursor = at ? pinned ? 'pinned' : 'hover' : 'latest';
+    AIDesk.cursor(at, pinned);
     byId('ticker').classList.toggle('past', Boolean(at));
     byId('latest-quotes').hidden = Boolean(at);
     byId('past-quotes').hidden = !at;
@@ -106,18 +107,20 @@ window.Terminal = (() => {
     cancel();
     TradeTape.close();
     detail = selected = historicalEnd = latest = null;
+    AIDesk.resetBrief();
     cursor(null);
     byId('analysis-pair').textContent = '';
     resetPanels('正在读取已收盘数据…');
   }
 
-  function go(symbol, frame, at) {
+  function go(symbol, frame, at, report) {
     if (!frames.includes(frame) || !state.symbols.some(s => s.symbol === symbol) || !Number.isSafeInteger(at)) return;
     setSymbol(symbol);
     state.frame = frame;
     for (const b of byId('frames').children) b.setAttribute('aria-pressed', String(b.dataset.frame === frame));
     historicalEnd = at;
     cursor(at, true);
+    if (report) AIDesk.anchor(report, at);
     pastQuotes(null);
     location.hash = 'market';
   }

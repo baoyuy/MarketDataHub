@@ -1,0 +1,118 @@
+/* Local research and its independent, timestamped report ledger. */
+#ai, .ai-layout, .ai-article, .ai-card, .ai-setup { display:grid; gap:var(--gap); grid-template-columns:minmax(0,1fr) }
+#ai { overflow-wrap:anywhere; --hint:color-mix(in srgb,var(--violet) 11%,var(--panel)) }
+#ai :is(h1,h2) { overflow-wrap:anywhere }
+#ai h1 { font-size:22px; letter-spacing:-.4px }
+#ai :is(h1,h2) i, #ai-brief strong, #ai-brief > i { color:var(--violet) }
+#ai h1 i svg { width:25px; height:25px }
+#ai .panel, #ai-access { border-radius:10px }
+.ai-heading, .ai-row, .ai-controls, .ai-controls label, #ai-brief, #ai-brief strong, #ai-brief-body { display:flex; align-items:center; gap:8px 12px }
+.ai-heading, .ai-row, .ai-controls { flex-wrap:wrap }
+.ai-heading, .ai-controls { justify-content:space-between }
+.ai-heading p { color:var(--secondary); font-size:13px; margin-top:4px }
+.ai-action, .ai-controls select { font-size:13px; font-weight:550; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:7px; min-height:35px; padding:6px 12px; max-width:100% }
+.ai-controls label { color:var(--secondary); font-size:13px; max-width:100% }
+.ai-controls select { flex:1; min-width:0; max-width:62vw }
+.ai-action:hover, #ai-brief:hover { border-color:var(--violet) }
+#ai .primary-button { color:var(--bg) }
+#ai-error, .ai-note.ai-warning { background:color-mix(in srgb,var(--amber) 8%,var(--panel)); color:var(--amber); padding:12px 14px; border-radius:7px }
+
+#ai-stats { display:grid; grid-template-columns:1fr 1fr 1fr 1.55fr; gap:16px; padding:var(--pad); align-items:center }
+.ai-metric { display:grid; align-content:start; gap:4px; font-size:12px; color:var(--secondary) }
+.ai-metric strong { font-size:clamp(17px,1.6vw,23px); letter-spacing:-.3px; line-height:1.35 }
+.ai-metric strong:not([class]) { color:var(--text) }
+.ai-metric small { font-size:12px; color:var(--muted) }
+#ai-stats > div + div { border-left:1px solid var(--rule); padding-left:var(--pad) }
+.ai-breakdown { display:grid; gap:7px; color:var(--secondary); font-size:12px }
+.ai-breakdown > div { display:grid; grid-template-columns:auto 1fr minmax(60px,auto) 57px; align-items:center; gap:9px; text-align:right }
+.ai-breakdown > div > div { background:var(--elevated); height:5px; border-radius:6px; overflow:hidden }
+.ai-breakdown > div > div > span { display:block; height:100%; background:currentColor; border-radius:inherit }
+.ai-breakdown b { font-weight:550; color:var(--text) }
+#ai-stats p { grid-column:1/-1; border-top:1px solid var(--rule); padding-top:12px; color:var(--muted); font-size:12px }
+
+.ai-layout { grid-template-columns:clamp(270px,24vw,380px) minmax(0,1fr); align-items:start }
+#ai-archive[hidden] + #ai-report { grid-column:1/-1 }
+#ai-archive { position:sticky; top:12px }
+#ai-archive .panel-heading { min-height:48px; padding-inline:15px }
+#ai-list { overflow:auto; max-height:min(80vh,930px); scrollbar-width:thin }
+.ai-entry { display:grid; width:100%; grid-template-columns:minmax(0,1fr); gap:7px; padding:14px 15px; border-top:1px solid var(--rule); border-radius:0; text-align:left }
+.ai-entry:hover { background:var(--elevated) }
+.ai-entry[aria-pressed=true] { background:var(--hint); box-shadow:inset 3px 0 var(--violet) }
+.ai-entry > .ai-row { display:grid; grid-template-columns:minmax(0,1fr) auto auto; font-size:12px }
+.ai-entry .coin { width:20px; height:20px }
+.ai-entry > span:nth-child(2) { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; color:var(--secondary); font-size:13px }
+.ai-entry time { font-size:12px; color:var(--muted) }
+.ai-pager { display:flex }
+.ai-pager button { flex:1; min-height:40px; border-top:1px solid var(--rule); color:var(--accent); font-size:13px; border-radius:0 }
+#ai .ai-correct, #ai-brief .ai-correct { color:var(--up) }
+#ai .ai-wrong, #ai-brief .ai-wrong { color:var(--down) }
+#ai .ai-unverified, #ai-brief .ai-unverified { color:var(--amber) }
+
+#ai-report { min-width:0; scroll-margin-top:8px }
+.ai-card, .ai-empty { padding:var(--pad) }
+.ai-lead { background:linear-gradient(115deg,var(--hint),var(--panel) 50%) }
+.ai-lead .asset { font-size:16px }
+.ai-lead > .ai-row:first-child button { margin-left:auto }
+.ai-lead > .muted { margin-top:-8px; font-size:12px }
+.ai-lead h2 { font-size:clamp(19px,1.6vw,24px) }
+.ai-facts, .ai-split { display:grid; gap:14px; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:start }
+.ai-facts { padding-block:16px; border-block:1px solid var(--rule) }
+.ai-lead .ai-facts { grid-template-columns:1fr 1fr 1.55fr }
+.ai-card:not(.ai-lead) .ai-metric strong { font-size:17px }
+.ai-split { grid-template-columns:repeat(2,minmax(0,1fr)) }
+.ai-levels span { color:var(--violet); padding:5px 9px; border-radius:5px; background:var(--hint); font-size:12px }
+.ai-note h3 { margin:0 0 4px; font-size:13px; font-weight:580 }
+.ai-note p, .ai-empty p, .ai-setup p { color:var(--secondary); white-space:pre-line; line-height:1.8 }
+.ai-card .table-wrap { scrollbar-width:thin }
+.ai-card :is(th,td) { padding:10px 12px; font-size:12px }
+.ai-card details { font-size:13px; color:var(--secondary) }
+.ai-card summary { cursor:pointer; color:var(--violet) }
+.ai-card details > * + * { margin-top:10px }
+.ai-audit { display:grid; gap:10px; grid-template-columns:minmax(0,1fr) }
+.ai-audit pre { overflow:auto; max-height:320px; padding:12px; background:var(--bg); border-radius:6px; font-size:12px }
+.ai-copying :is(button,details,.ai-links) { display:none }
+.ai-empty { display:grid; gap:15px; justify-items:start }
+.ai-empty ol { padding:0; margin:4px 0; list-style:none; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; width:100%; counter-reset:step }
+.ai-empty li { border-top:1px solid var(--line); padding:16px 0 6px; counter-increment:step }
+.ai-empty li strong::before { content:'0' counter(step); color:var(--violet); margin-right:10px; font-size:12px }
+.ai-empty li p { margin-top:8px; font-size:13px }
+#ai-access { width:min(500px,94vw); max-height:90dvh; overflow:auto; padding:0 }
+.ai-setup { padding:0 var(--pad) var(--pad); gap:14px; font-size:13px }
+.ai-setup code, #ai-secret { padding:12px; border-radius:7px; background:var(--elevated) }
+#ai-secret label { color:var(--amber); display:block; margin-bottom:8px }
+#ai-token { min-width:0; width:1px; flex:1; font:13px monospace; padding:8px 0 }
+
+#ai-brief { grid-column:1/-1; padding:12px 16px; min-width:0; font-size:13px; background:linear-gradient(103deg,color-mix(in srgb,var(--violet) 10%,var(--panel)),var(--panel) 40%) }
+#ai-brief strong, #ai-brief-body b, #ai-brief-body time { flex:none }
+#ai-brief-body { flex:1; min-width:0; color:var(--secondary); white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+#ai-brief-body > span:not(.tag) { text-overflow:ellipsis; overflow:hidden; flex:1; color:var(--text) }
+#market[data-cursor=pinned] #ai-brief-body { white-space:normal; overflow-wrap:anywhere }
+@media (max-width:1000px) {
+  #ai-stats { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  #ai-stats > .ai-breakdown { grid-column:1/-1; border:0; padding:0 }
+}
+@media (max-width:900px) {
+  #market #ai-brief { grid-row:2 }
+  #market:has(#ai-brief:not([hidden])) #terminal-side { grid-row:3 }
+  #market:has(#ai-brief:not([hidden])) #terminal-left { grid-row:4 }
+}
+@media (max-width:800px) {
+  .ai-layout, .ai-empty ol { grid-template-columns:minmax(0,1fr) }
+  #ai-archive { position:static }
+  #ai-list { max-height:200px }
+  .ai-entry { gap:5px; padding-block:9px }
+}
+@media (max-width:600px) {
+  #ai h1 { font-size:18px }
+  #ai-stats, .ai-facts, .ai-lead .ai-facts { gap:12px; grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #ai-stats > div:first-child, .ai-facts > div:last-child { grid-column:1/-1 }
+  #ai-stats > div:first-child { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap }
+  #ai-stats > div:nth-child(2) { padding:0; border:0 }
+  .ai-split { grid-template-columns:minmax(0,1fr) }
+  .ai-row, #ai-brief, #ai-brief-body, #ai-brief strong { gap:7px }
+  #ai-brief { padding:10px; font-size:12px }
+  #ai-brief-body { display:grid; grid-template-columns:minmax(0,1fr) auto; text-wrap:wrap; gap:4px }
+  #ai-brief-body > span:not(.tag) { white-space:nowrap }
+  #market[data-cursor=pinned] #ai-brief-body { display:block }
+  #ai-brief-body time { font-size:11px }
+}

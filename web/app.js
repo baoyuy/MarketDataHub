@@ -577,7 +577,7 @@ function receiveCandles(payload, streamed = false) {
 
 const quantViews = ['factors', 'matrix', 'portfolio', 'daily'];
 const dataViews = ['history', 'warehouse', 'quality'];
-const independentPages = ['system', 'radar', 'alerts', ...dataViews, ...quantViews];
+const independentPages = ['system', 'radar', 'alerts', 'ai', ...dataViews, ...quantViews];
 const pages = ['market', 'forecasts', 'lab', 'workstation', ...independentPages];
 
 function view() {
@@ -589,6 +589,7 @@ function navigate() {
   if (['factors','matrix'].includes(state.view)) Studio.close();
   if (state.view === 'portfolio') PortfolioDesk.close();
   if (state.view === 'daily') DailyDesk.close();
+  if (state.view === 'ai') AIDesk.close();
   if (state.view === 'history') HistoryDesk.close();
   if (state.view === 'warehouse') Warehouse.close();
   if (state.view === 'workstation') Workstation.close();
@@ -717,6 +718,7 @@ async function refresh(enter = false) {
         if (controller === activeRequest) QualityDesk.render(quality);
       }
       if (state.view === 'alerts') await AlertDesk.open(controller.signal);
+      if (state.view === 'ai') AIDesk.open();
       if (quantViews.includes(state.view)) {
         byId('data-note').textContent = '行情研究 · 时间显示 UTC+8 · 研究结果为独立快照，不参与实盘交易';
         if (state.view === 'daily') DailyDesk.open(enter);
@@ -759,6 +761,7 @@ async function refresh(enter = false) {
     if (state.view === 'market') {
       if (history) receiveCandles(history);
       Terminal.open(detail, history);
+      AIDesk.brief(detail);
     }
   } catch (error) {
     if (controller !== activeRequest || document.hidden) return;
@@ -840,6 +843,7 @@ function wireSwitch(key, callback) {
 
 byId('coverage-head').append(...coverageFrames.map((frame) => element('th', frameLabel(frame))));
 Terminal.init();
+AIDesk.init();
 wireSwitch('side', TradeTape.renderBook);
 wireSwitch('usage', renderUsage);
 wireSwitch('frame', () => { resetCandles(); refresh(); });
