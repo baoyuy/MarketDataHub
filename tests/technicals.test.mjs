@@ -162,9 +162,21 @@ test('chart: a closed candle can be inspected and pinned without a live tick or 
     await page.locator('#chart-resume').click();
     assert.deepEqual(await current(),{row:null,pinned:false});
     await canvas.click({position:point});
-    await page.evaluate(() => render('ETHUSDT/1m'));
+    await page.locator('[data-cursor=pinned]').waitFor();
+    await page.evaluate(async point => {
+      render('ETHUSDT/1m');
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      // Linux Chrome emits mouseenter when the canvas under a stationary mouse is replaced.
+      const rect = document.getElementById('chart').getBoundingClientRect();
+      const clientX = rect.left+point.x, clientY = rect.top+point.y;
+      const replacement = document.elementFromPoint(clientX,clientY);
+      replacement.dispatchEvent(new MouseEvent('mouseenter',{clientX,clientY,view:window}));
+    },point);
     assert.deepEqual(await current(),{row:null,pinned:false});
     assert.ok(await pin.isHidden());
+    await canvas.hover({position:{x:point.x+14,y:point.y}});
+    await page.locator('[data-cursor=hover]').waitFor();
+    await page.mouse.move(10,640);
     const jump = await page.evaluate(() => {
       render('BTCUSDT/1m');
       const before = events.length;

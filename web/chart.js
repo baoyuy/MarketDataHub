@@ -53,6 +53,19 @@ function marketChart() {
   container.setAttribute('aria-description', '悬停查看历史，点击或按左右箭头键锁定已收盘 K 线。再次点击或按 Esc 解除锁定。');
   legend.dataset.cursor = 'latest';
 
+  // Replacing a canvas under a stationary pointer can fire mouseenter. Only
+  // movement after the last reset can start a new hover; taps pin independently.
+  let hoverArmed = false, pointerX, pointerY;
+  container.addEventListener('pointermove', event => {
+    if (event.clientX !== pointerX || event.clientY !== pointerY) hoverArmed = true;
+    pointerX = event.clientX;
+    pointerY = event.clientY;
+  }, true);
+  container.addEventListener('pointerleave', () => {
+    hoverArmed = false;
+    pointerX = pointerY = undefined;
+  });
+
   function placePin() {
     const x = pinned && chart ? chart.timeScale().timeToCoordinate(selected.time) : null;
     pin.hidden = x === null || x < 0 || x > chart.timeScale().width();
@@ -81,6 +94,7 @@ function marketChart() {
   }
 
   function resume() {
+    hoverArmed = false;
     select(null, false);
   }
 
@@ -337,7 +351,7 @@ function marketChart() {
     chart.timeScale().subscribeSizeChange(placePin);
     chart.subscribeCrosshairMove((point) => {
       // Ignore crosshairs reprojected by the library after a live update.
-      if (!pinned && note.hidden && (point.sourceEvent || point.time == null)) {
+      if (!pinned && note.hidden && (point.time == null || (hoverArmed && point.sourceEvent))) {
         select(bars.find(b => b.time === point.time), false);
       }
     });
